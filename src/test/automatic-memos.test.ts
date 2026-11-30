@@ -37,7 +37,7 @@ test('automatic refreshes replace untouched AI memos and preserve edited or lega
     mergeResult(draft, { plan }, preparationBaseRevision(draft, true));
     mergeResult(draft, { plan: { ...plan, summary: '새 결과' } }, preparationBaseRevision(draft, true));
     assert.equal(draft.plan?.summary, '새 결과');
-    assert.equal(preparationBaseRevision(draft, false), -1);
+    assert.equal(preparationBaseRevision(draft, false), draft.revision);
     draft.plan!.summary = '내가 수정한 설명';
     mergeResult(draft, { plan }, preparationBaseRevision(draft, true));
     assert.equal(draft.plan!.summary, '내가 수정한 설명');

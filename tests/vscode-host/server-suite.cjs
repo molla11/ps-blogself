@@ -27,12 +27,59 @@ async function surface(browser, selector, previousFrames) {
                 }
     }, selector);
 }
+async function openFileHistory(frame, row) {
+    // An index refresh can dismiss the menu between selecting the file and clicking its action.
+    await until(async () => {
+        if (await row.getAttribute('aria-expanded') !== 'true') await row.click({ button: 'right' });
+        await frame.locator('#ctx-view-history').click({ timeout: 1000 });
+        return true;
+    }, 'open the selected file history');
+}
+async function editInOtherWindow(other, file) {
+    await vscode.commands.executeCommand('workbench.action.files.newUntitledFile');
+    await until(() => vscode.window.activeTextEditor?.document.isUntitled, 'writer tab loses focus');
+    const saved = await other.read(file);
+    const draft = await other.open(saved, saved.editor.token);
+    assert.ok(other.owns(draft), 'the focused session can edit an idle draft');
+    return draft;
+}
+async function focusWriter() {
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label.startsWith('글 만들기'), 'writer tab regains focus');
+}
+async function checkEditingAccess(page, writer, other, file) {
+    const mode = writer.locator('#writing-mode');
+    await until(() => mode.isEnabled(), 'focused writer is editable on opening');
+    const draft = await editInOtherWindow(other, file);
+    draft.title = '다른 창에서 수정한 제목';
+    await other.save(draft);
+    await focusWriter();
+    await until(async () => !other.owns(await other.read(file)) && await mode.isEnabled(), 'focusing the writer transfers editing');
+    assert.equal(await writer.locator('#article-title').inputValue(), draft.title);
+    assert.equal(await page.locator('.editor-actions .codicon-lock').count(), 0);
+    assert.equal(await page.locator('.notifications-toasts').getByText('이 창에서 편집', { exact: true }).count(), 0);
+
+    const busy = await editInOtherWindow(other, file);
+    busy.pending = { request: { kind: 'prepare_blog', requestId: 'foreign-request', priority: 'prefetch' }, baseRevision: busy.revision };
+    await other.save(busy);
+    await focusWriter();
+    await until(() => mode.isDisabled(), 'focusing the writer leaves an active job with its owner');
+    assert.ok(other.owns(await other.read(file)));
+    assert.ok(await writer.locator('#cancel-write-btn').isHidden());
+    delete busy.pending;
+    await other.save(busy);
+    await until(async () => !other.owns(await other.read(file)) && await mode.isEnabled(), 'editing resumes in the focused writer when the job finishes');
+}
 exports.run = async () => {
     const sandbox = process.env.PSB_HOST_SANDBOX, stage = process.env.PSB_HOST_STAGE;
     const autoMode = process.env.PSB_TEST_AUTO_GHOST_MODE;
     const restoreFetch = installGhostFixture(sandbox);
     const extension = vscode.extensions.all.find(e => e.packageJSON.name === 'ps-blogself');
     await extension.activate();
+    process.env.PSB_API_URL = process.env.PSB_TEST_API_URL;
+    require('../../scripts/register-typescript.cjs');
+    const { DraftStore } = require('../../src/writing/DraftStore.ts');
+    const other = new DraftStore(path.join(sandbox, 'profile', 'User', 'globalStorage', extension.id.toLowerCase(), 'writing'));
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${process.env.PSB_CDP_PORT}`);
     const requests = async () => (await fetch(process.env.PSB_API_URL.replace(/\/api$/, '') + '/__test/requests')).json();
     try {
@@ -110,6 +157,7 @@ exports.run = async () => {
             await unrecordedTools.getByRole('button', { name: '메모 생성', exact: true }).waitFor();
             assert.equal(await unrecordedTools.locator('#writer-file-name').innerText(), 'search.CPP');
             assert.ok(await unrecordedWriter.locator('#prepare-empty-btn').isHidden());
+            await checkEditingAccess(welcome.page, unrecordedWriter, other, nested);
             const toggle = unrecordedTools.locator('#library-toggle');
             const roomy = await unrecordedTools.evaluate(() => innerHeight >= 600);
             assert.equal(await toggle.getAttribute('aria-expanded'), String(roomy));
@@ -162,7 +210,7 @@ exports.run = async () => {
             await candidate.click();
             assert.equal(await candidate.locator('time').getAttribute('datetime'), diskTime);
             assert.ok(await files.locator('#generate-blog-btn').isEnabled());
-            await files.locator('#ctx-view-history').click();
+            await openFileHistory(files, candidate);
             const preview = (await surface(browser, '.history-entry')).frame;
             const savedCode = await fs.readFile(initialFile, 'utf8');
             assert.equal(await preview.locator('h2').innerText(), '파일 수정 기록: solve.py');
@@ -197,6 +245,9 @@ exports.run = async () => {
         }
         await vscode.commands.executeCommand('psb.sidebar.focus');
         const sidebar = await surface(browser, '#generate-blog-btn');
+        const heading = sidebar.page.locator('.part.sidebar > .title h2');
+        const version = `(v${extension.packageJSON.version})`;
+        await until(async () => (await heading.innerText({ timeout: 500 })).normalize('NFKC').endsWith(version), 'native sidebar title renders a lowercase version prefix');
         const recorded = sidebar.frame.locator('.log-item').filter({ has: sidebar.frame.getByText('solve.py', { exact: true }) });
         await until(async () => await recorded.count() === 1 && await recorded.getAttribute('data-source') === '', 'discovered file becomes one recorded row');
         const writingCounts = sidebar.frame.locator('.log-item').filter({ has: sidebar.frame.getByText('solve.py', { exact: true }) }).locator('.log-writing');
@@ -205,8 +256,7 @@ exports.run = async () => {
             await recorded.click({ button: 'right' });
             await until(async () => (await writingCounts.innerText()).includes('메모 1'), 'file menu prepares memos before entering history');
             assert.equal((await requests()).length, 1, 'related saves are prepared in one background job');
-            if (!(await sidebar.frame.locator('#ctx-view-history').isVisible())) await recorded.click({ button: 'right' });
-            await sidebar.frame.locator('#ctx-view-history').click();
+            await openFileHistory(sidebar.frame, recorded);
             const history = await surface(browser, '#write-btn:visible');
             await until(async () => (await history.frame.locator('#preparation-status').innerText()).includes('끝났어요'), 'history prepares AI automatically');
             await until(async () => (await writingCounts.innerText()).includes('메모 1'), 'prepared note bundle appears on its file row');
@@ -230,6 +280,10 @@ exports.run = async () => {
             const controls = sidebar.frame.locator('#writer-tools');
             await controls.getByRole('button', { name: '글쓰기', exact: true }).waitFor();
             assert.ok(await writer.frame.locator('#generate-btn').isHidden());
+            await vscode.commands.executeCommand('workbench.action.closeSidebar');
+            await writer.frame.getByRole('button', { name: '글쓰기', exact: true }).waitFor();
+            await writer.frame.getByRole('button', { name: '글쓰기 도구 열기' }).click();
+            await writer.frame.locator('#generate-btn').waitFor({ state: 'hidden' });
             await controls.locator('#side-style').selectOption('formal');
             await until(async () => (await writer.frame.locator('#writing-style').inputValue()) === 'formal', 'sidebar settings apply to the active draft');
             await controls.locator('#side-model').selectOption('standard');
@@ -263,6 +317,8 @@ exports.run = async () => {
             }
             if (autoMode) {
                 await until(async () => (await writer.frame.locator('#ghost-status').innerText()).includes('최신 내용 저장됨'), 'generated article uploads automatically without a save or publish click');
+                const uploaded = autoMode === 'publish' ? '글을 완성하고 Ghost에 공개 게시했습니다.' : '글을 완성하고 Ghost에 초안으로 저장했습니다.';
+                await writer.page.locator('.notifications-toasts').getByText(uploaded, { exact: true }).waitFor();
                 const posts = JSON.parse(await fs.readFile(path.join(sandbox, 'ghost-posts.json'), 'utf8'));
                 assert.equal(posts.length, 1); assert.equal(posts[0].status, autoMode === 'publish' ? 'published' : 'draft');
                 assert.deepEqual(posts[0].tags.map(tag => tag.name), ['PS', 'segment tree', '알고리즘']);
@@ -272,7 +328,7 @@ exports.run = async () => {
             }
             const planTab = writer.frame.getByRole('tab', { name: '풀이 메모' });
             const articleTab = writer.frame.getByRole('tab', { name: '본문 편집' });
-            await planTab.click();
+            await planTab.press('Enter');
             await writer.frame.locator('#plan-view').waitFor();
             await sidebar.frame.locator('#side-style').waitFor();
             await writer.page.screenshot({ path: path.join(sandbox, 'writer-plan.png') });
@@ -342,8 +398,7 @@ exports.run = async () => {
             if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
             // The earlier history panel is retained while the new webview opens.
             const previousFrames = new Set(browser.contexts().flatMap(ctx => ctx.pages().flatMap(page => page.frames())));
-            await recorded.click({ button: 'right' });
-            await sidebar.frame.locator('#ctx-view-history').click();
+            await openFileHistory(sidebar.frame, recorded);
             const reviewed = await surface(browser, '#write-btn:visible', previousFrames);
             await until(async () => (await reviewed.frame.locator('#preparation-status').innerText()).includes('끝났어요'), 'review reuses the same history');
             assert.equal((await requests()).length, 2);
@@ -417,12 +472,26 @@ exports.run = async () => {
             await prepare.waitFor();
             await sleep(16000);
             assert.equal((await requests()).length, 3, 'manual mode keeps meaningful recorded edits local even after opening the writer');
-            await prepare.click();
+            const sequence = (await surface(browser, '#file-name:text-is("sequence.c")')).frame;
+            async function generateAfterFocus(button) {
+                const latestDraft = await editInOtherWindow(other, filePath);
+                latestDraft.instructions = '다른 창에서 저장한 요청 ' + latestDraft.storageVersion;
+                latestDraft.revision++;
+                await other.save(latestDraft);
+                await focusWriter();
+                await button.dblclick();
+                await until(async () => (await requests()).at(-1)?.instructions?.includes(latestDraft.instructions), 'the request uses the other window’s latest edits');
+                const running = await other.read(filePath);
+                assert.ok(running.pending);
+                assert.ok(!other.owns(await other.open(running, running.editor.token)), 'only the initiating window can control the job');
+            }
+            await generateAfterFocus(prepare);
+            await sequence.locator('#memo-stream .step p', { hasText: '출력할 값' }).waitFor();
             await tools.getByRole('button', { name: '글쓰기', exact: true }).waitFor();
             const request = (await requests()).at(-1);
             assert.equal(request.source.fileName, 'sequence.c');
             assert.equal(request.source.finalCode, latest);
-            const sequence = (await surface(browser, '#file-name:text-is("sequence.c")')).frame;
+            await sequence.locator('#memo-stream').waitFor({ state: 'hidden' });
             await sequence.locator('#summary').fill('직접 확인한 반복문의 범위');
             await until(async () => (await tools.locator('#side-save-status').innerText()) === '저장됨', 'edited summary saved');
             const active = await vscode.window.showTextDocument(doc);
@@ -439,7 +508,25 @@ exports.run = async () => {
             assert.deepEqual(tail.source.changes.map(c => c.index), [1]);
             assert.equal(tail.source.initialCode, latest);
             assert.equal(tail.source.finalCode, updated);
+            await generateAfterFocus(tools.getByRole('button', { name: '메모 다시 생성', exact: true }));
+            await sequence.locator('#memo-stream .step p', { hasText: '출력할 값' }).waitFor();
+            assert.ok(await sequence.locator('#plan-content').isHidden());
+            await sequence.locator('#memo-versions').waitFor();
+            assert.equal(await sequence.locator('#summary').inputValue(), 'AI가 미리 정리한 설명');
+            assert.equal(await tools.locator('#side-candidate-box').count(), 0);
+            await sequence.locator('#memo-versions summary').click();
+            await sequence.getByRole('button', { name: '이 버전 복원', exact: true }).click();
+            await until(async () => await sequence.locator('#summary').inputValue() === '직접 확인한 반복문의 범위', 'restore the edited memo');
+            await generateAfterFocus(tools.getByRole('button', { name: '글쓰기', exact: true }));
+            await sequence.locator('.prose-editor[contenteditable=false]').getByText('생성 중인 본문', { exact: true }).waitFor();
+            await tools.getByRole('button', { name: '글 작성 취소', exact: true }).click();
+            const cancelled = writer.page.locator('.notifications-toasts').getByText('작업을 취소했습니다.', { exact: true });
+            await cancelled.waitFor();
+            await tools.getByRole('button', { name: '글쓰기', exact: true }).waitFor();
+            assert.equal(await cancelled.count(), 1);
+            assert.ok(await sequence.locator('#progress-box').isHidden());
+            assert.equal(await tools.locator('#side-progress-box').count(), 0);
         }
         await fs.writeFile(path.join(sandbox, stage + '.json'), JSON.stringify({ stage, passed: true }));
-    } finally { restoreFetch(); await browser.close(); }
+    } finally { restoreFetch(); await other.close(); await browser.close(); }
 };

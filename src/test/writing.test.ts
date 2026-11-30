@@ -18,6 +18,7 @@ import {
     validatePlan,
     articleVersionKey,
     previousArticleVersions,
+    restoreMemoVersion,
 } from '../writing/model';
 
 const history: FileHistory = {
@@ -96,6 +97,33 @@ test('author notices stay with the prepared memo, candidate and restored article
         assert.deepEqual(reopened.articleNotices, []);
         mergeResult(reopened, { plan }, reopened.revision);
         assert.deepEqual(reopened.planNotices, []);
+    } finally {
+        await store.close();
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+test('restoring a regenerated memo after reopening recovers edits, AI originals, and its source range', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'psb-memo-versions-'));
+    const store = new DraftStore(directory);
+    try {
+        const draft = newDraft(history);
+        mergeResult(draft, { plan }, draft.revision);
+        draft.plan!.steps[0].body = '직접 보완한 설명';
+        const original = articleRequestPlan(draft);
+        const shorter = { ...history, snapshots: history.snapshots.slice(1) };
+        mergeResult(draft, { history: shorter, plan: { ...plan, title: '다시 생성' } }, draft.revision);
+        assert.equal(draft.candidate, undefined);
+        await store.save(draft);
+        const reopened = (await store.read(draft.filePath))!;
+        restoreMemoVersion(reopened, reopened.memoArchive!.versions[0].id);
+        assert.deepEqual(reopened.history, history);
+        assert.deepEqual(articleRequestPlan(reopened), original);
+        assert.equal(reopened.memoArchive!.versions[0].plan.title, '다시 생성');
+        await store.save(reopened);
+        const restored = (await store.read(draft.filePath))!;
+        restoreMemoVersion(restored, restored.memoArchive!.versions[0].id);
+        assert.deepEqual(restored.history, shorter);
+        assert.equal(restored.plan!.title, '다시 생성');
     } finally {
         await store.close();
         await rm(directory, { recursive: true, force: true });

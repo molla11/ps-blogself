@@ -115,7 +115,16 @@ test('insert menu, link dialog, outline and export support direct keyboard inter
     await page.locator('#insert-url').fill('https://example.com/guide');
     await page.locator('#url-form button[type=submit]').click();
     await expect(editor.locator('a')).toHaveAttribute('href', 'https://example.com/guide');
-    await page.locator('#export-menu-btn').click(); await page.locator('#export-html-btn').click();
+    await page.locator('#export-menu-btn').click();
+    const menu = (await page.locator('#export-menu').boundingBox())!;
+    for (const id of ['export-btn', 'copy-btn', 'export-html-btn']) {
+        const button = page.locator('#' + id);
+        await button.hover();
+        const tip = (await button.getByRole('tooltip').boundingBox())!;
+        expect(tip.x).toBeGreaterThanOrEqual(menu.x);
+        expect(tip.x + tip.width).toBeLessThanOrEqual(menu.x + menu.width);
+    }
+    await page.locator('#export-html-btn').click();
     expect((await messages(page)).filter((m: any) => m.type === 'export').at(-1)).toMatchObject({ format: 'html', fields: { title: base.title } });
     await page.locator('#export-menu-btn').click(); await page.keyboard.press('Escape');
     await expect(page.locator('#export-menu')).toBeHidden();
@@ -201,9 +210,23 @@ test('images load as blocks, edit their caption and persist pasted local assets'
 
 test('Ghost uses a current immutable snapshot and stays separate from local save status', async ({ page }) => {
     await openWebview(page); await model(page);
+    const menu = page.locator('#export-menu-btn'), logo = page.getByRole('button', { name: 'Ghost 내보내기' });
+    await menu.click();
+    await expect(logo).toBeHidden();
+    await page.getByRole('button', { name: 'API 연동하기' }).click();
+    expect((await messages(page)).at(-1).type).toBe('ghostConnect');
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'ghost', state: { connected: true, site: 'https://example.com/' } } })));
     await page.locator('#article-title').fill('보낼 제목');
-    await page.locator('#export-menu-btn').click(); await page.locator('#ghost-save-btn').click();
+    await menu.click();
+    await expect(page.getByRole('button', { name: 'API 연동하기' })).toBeHidden();
+    await expect(page.locator('#ghost-save-btn')).toBeHidden();
+    await logo.click();
+    await expect(page.locator('#ghost-publish-btn')).toBeVisible();
+    await expect(page.locator('#ghost-settings-btn')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#ghost-actions')).toBeHidden();
+    await expect(logo).toBeVisible();
+    await logo.click(); await page.locator('#ghost-save-btn').click();
     const request = (await messages(page)).find((m: any) => m.type === 'ghostSave'); expect(request.fields.title).toBe('보낼 제목'); expect(request.fields.markdown).toBe(markdown);
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'ghost', state: { connected: true, site: 'https://example.com/', busy: true } } })));
     await expect(page.locator('#ghost-status')).toContainText('계속 편집');
@@ -211,13 +234,13 @@ test('Ghost uses a current immutable snapshot and stays separate from local save
     await expect(page.locator('#article-title')).toHaveValue('저장 중 고친 제목');
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'ghost', state: { connected: true, site: 'https://example.com/', status: 'published', postId: '1', editorUrl: 'https://example.com/ghost/#/editor/post/1', synced: false } } })));
     await expect(page.locator('#ghost-status')).toContainText('변경 사항');
-    await page.locator('#export-menu-btn').click(); await expect(page.locator('#ghost-save-btn')).toHaveText('Ghost 변경 사항 저장'); await expect(page.locator('#ghost-publish-btn')).toBeHidden();
+    await menu.click(); await logo.click(); await expect(page.locator('#ghost-save-btn')).toHaveText('변경 사항 저장'); await expect(page.locator('#ghost-publish-btn')).toBeHidden();
     await page.locator('#ghost-open-btn').click(); expect((await messages(page)).at(-1).type).toBe('ghostOpen');
 });
 
 
 test('separate title editing preserves body undo and never copies the display divider into source', async ({ page }) => {
-    await openWebview(page); await model(page, { markdown: '본문' });
+    await openWebview(page); await model(page, { markdown: '본문', ghost: { connected: true, site: 'https://example.com/' } });
     const editor = page.getByRole('textbox', { name: '글 본문', exact: true });
     await editor.locator('p').click(); await page.keyboard.press('End'); await page.keyboard.insertText(' 수정');
     await page.locator('#article-title').fill('별도로 고친 제목');
@@ -240,7 +263,7 @@ test('separate title editing preserves body undo and never copies the display di
     await expect(page.locator('#article-title')).toHaveValue('별도로 고친 제목');
     await expect(editor.locator('h1')).toHaveText('본문의 H1');
     await expect(editor.locator('hr')).toHaveCount(1);
-    await page.locator('#export-menu-btn').click(); await page.locator('#ghost-save-btn').click();
+    await page.locator('#export-menu-btn').click(); await page.locator('#ghost-logo-btn').click(); await page.locator('#ghost-save-btn').click();
     const fields = (await messages(page)).filter((m: any) => m.type === 'ghostSave').at(-1).fields;
     await openWebview(page); await model(page, fields);
     await expect(page.locator('#article-title')).toHaveValue('별도로 고친 제목');

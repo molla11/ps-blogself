@@ -47,14 +47,26 @@ test('two hosts share the latest draft; takeover fences stale saves and owner de
     assert.equal(reading.editable, false); assert.equal(reading.draft.title, 'A title');
     await assert.rejects(b.call('edit', {markdown: 'stale overwrite'}), /다른 창/);
     assert.equal((await a.call('read', history.filePath)).markdown, '');
-    assert.equal((await b.call('claim', {history, takeover: true})).editable, true);
+    const unfocused = await b.call('claim', {history, takeOverFrom: reading.draft.editor.token, focused: false});
+    assert.equal(unfocused.editable, false);
+    assert.equal(unfocused.draft.storageVersion, reading.draft.storageVersion);
+    assert.equal((await b.call('claim', {history, takeOverFrom: reading.draft.editor.token})).editable, true);
     await b.call('edit', {markdown: 'B article', revision: 2});
     await assert.rejects(a.call('edit', {title: 'late A title'}), /다른 창/);
     const latest = await a.call('read', history.filePath);
+    const staleAction = await a.call('claim', {history, takeOverFrom: reading.draft.editor.token});
+    assert.equal(staleAction.editable, false);
+    assert.equal(staleAction.draft.editor.token, latest.editor.token);
     assert.equal(latest.title, 'A title'); assert.equal(latest.markdown, 'B article');
+    const pending = { request: { requestId: 'ongoing', kind: 'prepare_blog', priority: 'prefetch' }, baseRevision: 2, jobId: 'existing-job' };
+    await b.call('edit', { pending });
+    const busy = await a.call('claim', { history, takeOverFrom: latest.editor.token });
+    assert.equal(busy.editable, false);
+    assert.equal(busy.draft.editor.token, latest.editor.token);
     await b.kill();
     const recovered = await a.call('claim', {history});
     assert.equal(recovered.editable, true); assert.equal(recovered.draft.markdown, 'B article');
+    assert.deepEqual(recovered.draft.pending, pending);
     await a.call('edit', {title: 'recovered'});
 }));
 

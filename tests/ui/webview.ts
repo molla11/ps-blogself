@@ -14,7 +14,12 @@ export async function openWebview(page: Page, view: boolean | 'settings' | 'welc
         '{{csp}}',
         `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src https: data:;`,
     );
-    const css = `<style nonce="${nonce}">${read(root + '.css')}</style>`;
+    const hasExportControls = html.includes('{{exportControls}}');
+    if (hasExportControls) {
+        html = html.replace('{{exportControls}}', () => read('src/webview/exportControls.html'))
+            .replace('{{ghostLogoUri}}', () => 'data:image/png;base64,' + readFileSync('media/image/ghost-orb.png').toString('base64'));
+    }
+    const css = `<style nonce="${nonce}">${read(root + '.css')}\n${hasExportControls ? read('src/webview/exportControls.css') : ''}</style>`;
     const entry = root + 'Scripts.webview.js';
     if (!bundles.has(entry)) bundles.set(entry, buildWebview(entry).then((result: any) => result.outputFiles[0].text));
     const js = `<script nonce="${nonce}">${bridge}\n${await bundles.get(entry)}</script>`;

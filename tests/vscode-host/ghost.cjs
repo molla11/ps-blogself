@@ -18,7 +18,8 @@ async function checkGhostExport(writer, sidebar, sandbox, stage) {
     const exportMenu = sidebar.locator('#side-export');
     async function exportAction(id) {
         if (!await exportMenu.evaluate(menu => menu.open)) await exportMenu.locator('summary').click();
-        await exportMenu.locator('[data-writer-action="' + id + '"]').click();
+        if (['ghost-save-btn', 'ghost-publish-btn'].includes(id)) await exportMenu.locator('#ghost-logo-btn').click();
+        await exportMenu.locator('#' + id).click();
     }
     const key = '123456789012345678901234:' + 'ab'.repeat(32);
     // Extension tests force VS Code application storage into memory, so re-enter the
@@ -59,6 +60,9 @@ async function checkGhostExport(writer, sidebar, sandbox, stage) {
             vscode.window.showSaveDialog = async () => vscode.Uri.file(exported);
             await exportAction(button);
             const content = await until(() => fs.readFile(exported, 'utf8'), 'tagged file export');
+            const message = `${extension === 'md' ? 'Markdown' : 'HTML'} 파일로 저장했습니다.`;
+            await writer.page.locator('.notifications-toasts').getByText(message, { exact: true }).waitFor();
+            assert.equal(await sidebar.locator('#side-progress-box').count(), 0);
             if (extension === 'md') {
                 assert.ok(content.startsWith('---\ntags: ["PS","segment tree","알고리즘"]\n---\n\n# '));
                 assert.match(content, /tagged-.*\.assets\//);

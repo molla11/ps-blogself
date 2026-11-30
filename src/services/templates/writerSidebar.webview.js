@@ -1,6 +1,6 @@
 // The editor owns unsaved inputs, version previews and paid-model checks.
 // Both surfaces invoke its controls so a sidebar action includes the latest edits.
-export function connectWriterSidebar(vscode, currentModel, selectEditorMode, ghostConnected) {
+export function connectWriterSidebar(vscode, currentModel, selectEditorMode, exportState) {
     const el = id => document.getElementById(id);
     let linked = false, queued = false, previous = '';
     const selectState = id => {
@@ -12,12 +12,7 @@ export function connectWriterSidebar(vscode, currentModel, selectEditorMode, gho
         plan: 'plan-tab', article: 'article-tab', generate: 'generate-btn', cancelWrite: 'cancel-write-btn', restore: 'restore-version-btn',
         viewSyncFailures: 'view-sync-failures', older: 'version-older-btn', newer: 'version-newer-btn',
     };
-    const forwarded = new Map([...el('export-menu').querySelectorAll('button')].map(button => [button.id, button]));
-    function buttons(group) {
-        return [...group.querySelectorAll('button:not([hidden])')].map(button => ({
-            action: button.id, label: button.getAttribute('aria-label') || button.textContent.trim(), disabled: button.disabled,
-        }));
-    }
+    const forwarded = new Map([...el('export-menu').querySelectorAll('button:not([popovertarget])')].map(button => [button.id, button]));
     const selects = { mode: 'writing-mode', style: 'writing-style', version: 'version-select' };
     const prepareButton = () => el('plan-content').hidden ? el('prepare-empty-btn') : el('prepare-btn');
     // The contest switches can occupy the VS Code sidebar while local writing is allowed.
@@ -73,9 +68,7 @@ export function connectWriterSidebar(vscode, currentModel, selectEditorMode, gho
                 editorMode: el('preview-btn').getAttribute('aria-pressed') === 'true' ? 'preview'
                     : el('source-btn').getAttribute('aria-pressed') === 'true' ? 'source' : 'edit',
                 headings: [...el('outline-list').children].map(button => [button.dataset.level, button.textContent]),
-                exports: buttons(el('export-menu')).filter(({ action }) =>
-                    !action.startsWith('ghost-') || action === 'ghost-connect-btn' || ghostConnected()),
-                ghostStatus: el('ghost-status').hidden ? '' : el('ghost-status').textContent,
+                exports: exportState(), ghostStatus: el('ghost-status').hidden ? '' : el('ghost-status').textContent,
                 saveStatus: el('save-status').textContent, syncStatus: el('sync-status').textContent,
                 hasSyncFailures: !el('view-sync-failures').hidden,
             };
@@ -94,7 +87,8 @@ export function connectWriterSidebar(vscode, currentModel, selectEditorMode, gho
         if (data.type === 'writerSidebar') {
             linked = data.linked === true;
             useLocalDrawer(!linked && data.available === false);
-            document.body.classList.toggle('with-writer-sidebar', linked || data.available === true);
+            if (linked || data.available === true) document.body.dataset.writerSidebar = linked ? 'open' : 'closed';
+            else delete document.body.dataset.writerSidebar;
             opener.hidden = linked || data.available === undefined;
             previous = '';
             update();

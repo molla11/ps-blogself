@@ -38,9 +38,10 @@ import {
     validatePlan,
     historyFingerprint, preparationBaseRevision,
     articleVersionKey,
-    previousArticleVersions,
+    previousArticleVersions, restoreMemoVersion,
 } from '../writing/model';
 import template from './templates/blogPostMain.html';
+import { exportControlsHtml, exportStyles } from '../webview/exportTemplate';
 import css from './templates/blogPostMain.css';
 
 interface View {
@@ -61,10 +62,11 @@ interface View {
     errorRetry?: 'prepare' | 'generate' | 'retry';
     progress: number;
     ready: boolean;
-    partial?: string;
+    partial?: { requestId: string; text: string };
     watcher?: AbortController;
     announced?: string;
     editable: boolean;
+    claimedOnFocus?: boolean;
     sync?: { dispose(): void };
     ownerCheck?: NodeJS.Timeout;
     ghost?: GhostState;
@@ -72,6 +74,11 @@ interface View {
     activity?: WritingActivityContent;
     activityVersion?: number;
 }
+function regeneratingMemos(draft: WritingDraft) {
+    const request = draft.pending?.request;
+    return !!draft.plan && request?.kind === 'prepare_blog' && request.priority !== 'prefetch';
+}
+
 export class BlogPostManager {
     public static readonly viewType = 'psb.blogPost';
     private static views = new Map<string, View>();
@@ -183,8 +190,7 @@ export class BlogPostManager {
         };
         trackEditor(vscode.window.activeTextEditor);
         this.memoQueue.setFocus(vscode.window.state.focused);
-        context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(trackEditor),
-            vscode.window.onDidChangeWindowState(state => this.memoQueue.setFocus(state.focused)));
+        context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(trackEditor));
         let requestsEnabled = backendRequests.enabled;
         let writingAllowed = this.writingAllowed;
         context.subscriptions.push(configManager.onDidChange(() => {
@@ -201,6 +207,7 @@ export class BlogPostManager {
                 }
                 if (resume && (view.editable || view.panel)) this.run(view);
                 this.render(view);
+                this.updateWriterFocus(view);
             }
         }));
         context.subscriptions.push(
@@ -216,10 +223,9 @@ export class BlogPostManager {
             }),
             this.connection.changed.event(() => { this.articleSync.wake(); this.updates.fire(''); }),
             this.connection.changed,
-            vscode.window.onDidChangeWindowState(() => {
-                for (const view of this.views.values()) {
-                    if (view.ready) void view.panel?.webview.postMessage({ type: 'writingVisibility', visible: this.writingIsVisible(view) });
-                }
+            vscode.window.onDidChangeWindowState(state => {
+                this.memoQueue.setFocus(state.focused);
+                for (const view of this.views.values()) this.updateWriterFocus(view);
             }),
             vscode.workspace.onDidChangeConfiguration(event => {
                 if (event.affectsConfiguration('psb.prepareOnReview') && !this.autoMemos) this.memoQueue.clear();
@@ -315,21 +321,20 @@ export class BlogPostManager {
             return this.loadView(filePath, discoveredLanguage);
         }
         const loading = (async () => {
-            let initial = await this.store.read(filePath);
-            if (!initial) {
+            let draft = await this.store.read(filePath);
+            if (!draft) {
                 const history = await storageManager.getFileHistory(filePath);
-                if (history?.snapshots.length) initial = newDraft(history);
+                if (history?.snapshots.length) draft = newDraft(history);
                 else if (discoveredLanguage) {
-                    initial = newDraft(await readSavedFileHistory(filePath, discoveredLanguage));
-                    initial.fromSavedFile = true;
+                    draft = newDraft(await readSavedFileHistory(filePath, discoveredLanguage));
+                    draft.fromSavedFile = true;
                 } else return undefined;
             }
-            const draft = await this.store.open(initial);
             const view: View = { draft, editable: this.store.owns(draft), queue: Promise.resolve(), error: '', progress: 0, ready: false };
             this.views.set(filePath, view);
             view.sync = this.store.watch(filePath, () => { void this.enqueue(view, () => this.refresh(view)).catch(() => {}); });
             view.ownerCheck = setInterval(() => {
-                if (view.panel && !view.editable) void this.enqueue(view, () => this.refresh(view)).catch(() => {});
+                if (!view.editable && this.writingIsVisible(view)) void this.enqueue(view, () => this.refresh(view)).catch(() => {});
             }, 1500);
             view.ownerCheck.unref();
             return view;
@@ -454,15 +459,16 @@ export class BlogPostManager {
         current.openErrorId = undefined;
         current.sidebarDismissed = false;
         current.ready = false;
+        current.claimedOnFocus = false;
         current.controls = undefined;
         this.syncSidebar();
         panel.onDidChangeViewState(() => {
             if (!panel.active) current.sidebarDismissed = false;
             this.syncSidebar();
-            if (current.ready) void panel.webview.postMessage({ type: 'writingVisibility', visible: this.writingIsVisible(current) });
+            this.updateWriterFocus(current);
         });
         const webviews = vscode.Uri.joinPath(extensionUri, 'dist', 'webviews');
-        panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.file(this.assets.directory), webviews] };
+        panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.file(this.assets.directory), webviews, vscode.Uri.joinPath(extensionUri, 'media', 'image')] };
         panel.onDidDispose(() => {
             if (current.panel === panel) {
                 current.panel = undefined;
@@ -471,7 +477,7 @@ export class BlogPostManager {
                 this.syncSidebar();
                 if (!current.draft.pending) {
                     void this.enqueue(current, async () => {
-                        if (current.panel) return;
+                        if (current.panel || current.draft.pending) return;
                         await this.store.release(filePath);
                         await this.refresh(current);
                     }).catch(() => {});
@@ -489,7 +495,7 @@ export class BlogPostManager {
                 else if (current.error && current.errorRetry) {
                     this.notifyError(current, current.error, current.errorRetry);
                     this.render(current);
-                } else vscode.window.setStatusBarMessage('확인할 글쓰기 알림이 없습니다.', 3000);
+                } else void vscode.window.showInformationMessage('확인할 글쓰기 알림이 없습니다.');
                 return;
             }
             if (message?.type === 'editorError') {
@@ -515,6 +521,7 @@ export class BlogPostManager {
                 return;
             }
             void this.enqueue(current, async () => {
+                if ((message?.type === 'prepare' || message?.type === 'generate') && (this.closing || current.panel !== panel)) return;
                 try {
                     const handled = await this.handle(current, message);
                     void panel.webview.postMessage({ type: handled === false ? 'obsoleteAction' : 'ack', id: message?.id });
@@ -541,7 +548,8 @@ export class BlogPostManager {
                 '{{csp}}',
                 `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src ${panel.webview.cspSource} https: data:;`,
             )
-            .replace('{{styles}}', () => `<style nonce="${nonce}">${css}</style>`)
+            .replace('{{exportControls}}', () => exportControlsHtml(panel.webview, extensionUri))
+            .replace('{{styles}}', () => `<style nonce="${nonce}">${css}\n${exportStyles}</style>`)
             .replace('{{script}}', () => `<script nonce="${nonce}" src="${panel.webview.asWebviewUri(vscode.Uri.joinPath(webviews, 'writer.js'))}"></script>`);
     }
     private static showWritingDecision(view: View, panel: vscode.WebviewPanel, message: {
@@ -555,10 +563,7 @@ export class BlogPostManager {
         }
         let prompt: string;
         let actions: Record<string, string>;
-        if (kind === 'ownership' && !view.editable) {
-            prompt = '다른 창에서 이 글을 편집하고 있습니다.';
-            actions = { '이 창에서 편집': 'takeover' };
-        } else if (kind === 'recovery' && view.editable) {
+        if (kind === 'recovery' && view.editable) {
             prompt = '이 창에 저장하지 못한 입력이 있습니다. 복구할까요?';
             actions = { '미저장 입력 적용': 'recover' };
         } else if (kind === 'candidate' && view.editable && candidateId && candidateId === view.draft.candidate?.decisionId) {
@@ -610,14 +615,27 @@ export class BlogPostManager {
     }
     private static async refresh(view: View, claim = false) {
         if (this.closing) return;
-        let latest = await this.store.read(view.draft.filePath);
-        if (!latest) return;
-        if ((claim || view.panel) && !this.store.owns(latest) && !await WindowSession.alive(latest.editor?.owner)) latest = await this.store.open(latest);
+        const saved = await this.store.read(view.draft.filePath);
+        if (!saved && view.draft.storageVersion !== undefined) return;
+        let latest = saved ?? view.draft;
+        const focused = () => !this.closing && this.writingIsVisible(view);
+        if (!this.store.owns(latest)) {
+            if (latest.pending) view.claimedOnFocus = false;
+            if (focused() && !view.claimedOnFocus && latest.editor && !latest.pending) {
+                // Window focus can arrive before the previous webview's blur-save crosses IPC.
+                // The store then reads the latest edits and checks focus and pending work under its lock.
+                await new Promise(resolve => setTimeout(resolve, 150));
+                latest = await this.store.open(latest, latest.editor.token, focused);
+            } else if ((claim || focused()) && !await WindowSession.alive(latest.editor?.owner)) {
+                latest = await this.store.open(latest, undefined, () => !this.closing && (claim || focused()));
+            }
+        }
+        if (focused() && this.store.owns(latest)) view.claimedOnFocus = true;
         if (latest.storageVersion === view.draft.storageVersion && latest.editor?.token === view.draft.editor?.token && latest.syncLabel === view.draft.syncLabel) return;
         const ownershipChanged = latest.editor?.token !== view.draft.editor?.token;
         if (ownershipChanged) {
             view.watcher?.abort(); view.watcher = undefined; view.task = undefined;
-            view.partial = ''; view.error = '';
+            view.partial = undefined; view.error = '';
         }
         view.draft = latest;
         view.editable = this.store.owns(latest);
@@ -626,6 +644,13 @@ export class BlogPostManager {
     }
     private static writingIsVisible(view: View) {
         return this.writingAllowed && !!view.panel?.visible && !!view.panel.active && vscode.window.state.focused;
+    }
+    private static updateWriterFocus(view: View) {
+        const visible = this.writingIsVisible(view);
+        if (!visible) view.claimedOnFocus = false;
+        if (!view.ready || !view.panel) return;
+        void view.panel.webview.postMessage({ type: 'writingVisibility', visible });
+        if (visible) void this.enqueue(view, () => this.refresh(view)).catch(error => Logger.warn('글을 불러오지 못했습니다.', error));
     }
     private static render(view: View) {
         if (!view.activity || view.activityVersion !== view.draft.storageVersion) {
@@ -636,6 +661,8 @@ export class BlogPostManager {
         if (view.announced !== announcement) { view.announced = announcement; this.updates.fire(view.draft.filePath); }
         if (!view.ready) return;
         const { draft } = view;
+        const pending = draft.pending;
+        const partial = view.partial?.requestId === pending?.request.requestId ? view.partial?.text : undefined;
         if (view.ghostArticle !== draft.publicationId) {
             view.ghost = undefined;
             void this.refreshGhost(view);
@@ -652,6 +679,7 @@ export class BlogPostManager {
             backendEnabled: backendRequests.enabled,
             localImageBase: view.panel.webview.asWebviewUri(vscode.Uri.file(this.assets.directory)).toString() + '/',
             plan: draft.plan,
+            memoVersions: draft.memoArchive?.versions.map(({ id, at, plan }) => ({ id, at, title: plan.title })),
             instructions: draft.instructions,
             writingModel: selectedWritingModel(draft.writingModel),
             writingMode: draft.writingMode ?? 'evolution',
@@ -684,7 +712,10 @@ export class BlogPostManager {
             articleNotices: draft.articleNotices,
             candidateNotices: draft.candidate?.notices,
             versions: previousArticleVersions(draft).map((v) => ({ id: articleVersionKey(v), at: v.at, title: v.title })),
-            streamMarkdown: view.partial,
+            streamMarkdown: pending?.request.kind === 'write_blog' ? partial : undefined,
+            streamMemo: pending?.request.kind === 'prepare_blog' && !pending.cancelRequested ? partial : undefined,
+            appendingMemos: !!pending?.append,
+            replacingMemos: regeneratingMemos(draft),
         });
     }
     private static imageSources(view: View, article: PublishArticle): Record<string, string> {
@@ -768,7 +799,7 @@ export class BlogPostManager {
                 if (view.draft.publicationId !== identity.id) return;
                 view.ghost = state;
                 if (automatic) {
-                    vscode.window.setStatusBarMessage(publish ? '글을 완성하고 Ghost에 공개 게시했습니다.' : '글을 완성하고 Ghost에 초안으로 저장했습니다.', 4000);
+                    void vscode.window.showInformationMessage(publish ? '글을 완성하고 Ghost에 공개 게시했습니다.' : '글을 완성하고 Ghost에 초안으로 저장했습니다.');
                 }
             } catch (error) {
                 await this.refreshGhost(view);
@@ -907,14 +938,17 @@ export class BlogPostManager {
         await this.refresh(view);
         if (['applyCandidate', 'discardCandidate'].includes(message.type) &&
             (!view.draft.candidate || view.draft.candidate.decisionId !== message.candidateId)) return false;
-        if (message.type === 'takeover' && (view.editable || message.editToken !== view.draft.editor?.token)) return;
         if (message.errorId && (!view.error || message.errorId !== view.errorId || view.task ||
             message.pendingId !== view.draft.pending?.request.requestId)) return false;
         if (!this.writingAllowed && !['ready', 'save', 'viewedWriting'].includes(message.type)) {
             throw new Error('대회 모드에서 글쓰기 화면 진입을 차단했습니다.');
         }
-        const reading = ['ready', 'takeover', 'viewedWriting', 'diff', 'preview', 'previewVersion', 'export', 'copy', 'openLink', 'connect', 'ghostConnect', 'ghostOpen', 'viewSyncFailures'].includes(message.type);
-        if (!reading && (!view.editable || message.editToken !== view.draft.editor?.token)) throw new DraftConflict();
+        const reading = ['ready', 'viewedWriting', 'diff', 'preview', 'previewVersion', 'export', 'copy', 'openLink', 'connect', 'rechargeCredits', 'ghostConnect', 'ghostOpen', 'viewSyncFailures'].includes(message.type);
+        const generating = message.type === 'prepare' || message.type === 'generate';
+        if (generating && (!message.fields || (message.editToken !== view.draft.editor?.token && message.dirtyKeys?.length === 0))) {
+            // A click may arrive before the webview receives its new lease. Use the saved draft.
+            if (!this.writingIsVisible(view) || !view.editable || view.draft.pending) return;
+        } else if (!reading && (!view.editable || message.editToken !== view.draft.editor?.token)) throw new DraftConflict();
         if (message.fields && Array.isArray(message.dirtyKeys)) {
             const fields = Object.fromEntries(Object.entries(message.fields).filter(([key]) => message.dirtyKeys.includes(key)));
             if (fields.plan && message.planHistory && message.planHistory !== view.draft.fingerprint) {
@@ -942,14 +976,6 @@ export class BlogPostManager {
                     await this.activity.markViewed(view.draft.filePath, { notes: message.notes, articles: message.articles });
                 }
                 break;
-            case 'takeover': {
-                view.watcher?.abort(); view.watcher = undefined; view.task = undefined;
-                view.draft = await this.store.open(view.draft, true);
-                view.editable = true; view.error = '';
-                if (view.draft.pending) this.run(view);
-                else this.prepareOnReview(view.draft.filePath);
-                break;
-            }
             case 'ready':
                 view.ready = true;
                 void view.panel?.webview.postMessage({ type: 'writerSidebar', linked: !!view.sidebarLinked, available: view.sidebarAvailable });
@@ -1067,15 +1093,23 @@ export class BlogPostManager {
                         uri,
                         Buffer.from(await this.exportContent(article, html, uri)),
                     );
-                    vscode.window.setStatusBarMessage(`${html ? 'HTML' : 'Markdown'} 파일로 저장했습니다.`, 3000);
+                    void vscode.window.showInformationMessage(`${html ? 'HTML' : 'Markdown'} 파일로 저장했습니다.`);
                 }
                 break;
             }
             case 'copy':
                 if (!message.versionId && view.editable && message.editToken === view.draft.editor?.token) await this.edit(view, message.fields);
                 await vscode.env.clipboard.writeText(this.markdown(message.versionId ? this.version(view.draft, message.versionId) : view.draft));
-                vscode.window.setStatusBarMessage('글을 복사했습니다.', 3000);
+                void vscode.window.showInformationMessage('글을 복사했습니다.');
                 break;
+            case 'restoreMemo': {
+                if (view.task || view.draft.pending) throw new Error('진행 중인 작업을 마친 뒤 메모를 복원해 주세요.');
+                await this.edit(view, message.fields);
+                restoreMemoVersion(view.draft, message.versionId);
+                view.previousMemoHistory = undefined;
+                await this.store.save(view.draft);
+                break;
+            }
             case 'restore': {
                 const version = this.version(view.draft, message.versionId);
                 await this.edit(view, message.fields);
@@ -1085,7 +1119,7 @@ export class BlogPostManager {
                     view.draft.revision,
                 );
                 await this.saveArticleEdit(view.draft);
-                vscode.window.setStatusBarMessage('선택한 버전을 적용했습니다.', 3000);
+                void vscode.window.showInformationMessage('선택한 버전을 적용했습니다.');
                 break;
             }
             case 'openLink': {
@@ -1199,7 +1233,7 @@ export class BlogPostManager {
             request: {
                 kind,
                 // The server always prepares memos with its own model; the choice applies to the article only.
-                ...(kind === 'write_blog' ? { model: selectedWritingModel(draft.writingModel) } : {}),
+                ...(kind === 'write_blog' ? { model: selectedWritingModel(draft.writingModel) } : { supportsMemoStreaming: true }),
                 priority: prefetch ? 'prefetch' : 'interactive',
                 requestId: randomUUID(),
                 supportsAuthorNotices: true,
@@ -1227,16 +1261,25 @@ export class BlogPostManager {
         const pending = view.draft.pending;
         view.memoRetryAt = undefined;
         view.error = '';
-        view.partial = '';
+        view.partial = undefined;
         view.watcher = new AbortController();
         const controller = view.watcher, signal = controller.signal;
+        const finishCancellation = () => this.enqueue(view, async () => {
+            signal.throwIfAborted();
+            const current = view.draft.pending;
+            if (current?.request.requestId !== pending.request.requestId) return;
+            const notify = current.cancelRequested || current.request.priority !== 'prefetch';
+            delete view.draft.pending;
+            await this.store.save(view.draft);
+            view.partial = undefined;
+            if (notify) void vscode.window.showInformationMessage('작업을 취소했습니다.');
+        });
         view.task = Promise.resolve().then(async () => {
             try {
                 if (pending.apiUrl || !isServerTarget(pending.target)) {
                     if (!view.editable) return;
                     if (pending.cancelRequested) {
-                        await this.enqueue(view, async () => { signal.throwIfAborted(); delete view.draft.pending; await this.store.save(view.draft); });
-                        if (view.panel && pending.request.priority !== 'prefetch') vscode.window.setStatusBarMessage('작업을 취소했습니다.', 3000);
+                        await finishCancellation();
                         return;
                     }
                     if (!retry) throw new Error('이전 실행 방식의 작업입니다. 다시 시도하면 현재 서비스로 새 요청을 보냅니다.');
@@ -1250,10 +1293,17 @@ export class BlogPostManager {
                 }
                 const target = pending.target;
                 const update = (job: WritingJob) => {
-                    if (signal.aborted) return;
+                    if (signal.aborted || view.draft.pending?.request.requestId !== pending.request.requestId) return;
                     view.progress = job.progress;
                     // Terminal events omit the partial body while the final draft is being saved.
-                    if (job.partial !== undefined) view.partial = job.partial;
+                    if (job.status === 'running' && job.partial !== undefined) {
+                        view.partial = { requestId: pending.request.requestId, text: job.partial };
+                        if (pending.request.kind === 'prepare_blog' && !pending.cancelRequested) {
+                            // Updating only the preview keeps the author's focused inputs intact.
+                            if (view.ready) void view.panel?.webview.postMessage({ type: 'memoStream', ...view.partial });
+                            return;
+                        }
+                    }
                     this.render(view);
                 };
                 if (!view.editable) {
@@ -1261,8 +1311,7 @@ export class BlogPostManager {
                     return;
                 }
                 if (!pending.jobId && (pending.cancelRequested || (!retry && pending.request.priority === 'prefetch' && !this.autoMemos))) {
-                    await this.enqueue(view, async () => { signal.throwIfAborted(); delete view.draft.pending; await this.store.save(view.draft); });
-                    if (view.panel && pending.request.priority !== 'prefetch') vscode.window.setStatusBarMessage('작업을 취소했습니다.', 3000);
+                    await finishCancellation();
                     return;
                 }
                 let job = pending.jobId ? await this.jobs.job(pending.jobId, target) : await this.jobs.create(pending.request, target);
@@ -1300,11 +1349,13 @@ export class BlogPostManager {
                             const previous = { history: view.draft.history, fingerprint: view.draft.fingerprint };
                             if (appendMemoResult(view.draft, pending.history, job.result!.plan, job.result!.notices)) view.previousMemoHistory = previous;
                         } else {
+                            const replacing = regeneratingMemos(view.draft);
                             mergeResult(view.draft, { ...job.result!,
                                 ...(pending.request.kind === 'write_blog' && isServerTarget(target) ? { articleOrigin: { ...target, jobId: job.id } } : {}),
-                                ...(pending.history ? { history: pending.history } : {}) }, pending.baseRevision);
+                                ...(pending.history ? { history: pending.history } : {}) }, replacing ? view.draft.revision : pending.baseRevision);
+                            if (replacing) view.previousMemoHistory = undefined;
                         }
-                        if (pending.history && !view.draft.candidate) {
+                        if (pending.history && !view.draft.candidate?.plan) {
                             const index = pending.history.snapshots.length - 1;
                             view.draft.lastPreparation = { index, hash: pending.history.snapshots[index].hash, at: Date.now() };
                             view.draft.preparationKey = historyFingerprint(pending.history);
@@ -1314,16 +1365,14 @@ export class BlogPostManager {
                         await this.store.save(view.draft);
                         if (applied && pending.request.kind === 'write_blog' && !pending.cancelRequested) this.autoUpload(view);
                     });
-                    view.partial = '';
+                    view.partial = undefined;
                 } else if (job.status === 'failed') {
                     throw new Error(job.error || '글쓰기에 실패했습니다. 다시 시도할 수 있습니다.');
                 } else if (job.status === 'cancelled') {
                     if (pending.request.priority === 'prefetch' && job.errorCode === 'PREFETCH_DEFERRED') {
                         view.memoRetryAt = Date.now() + MEMO_COOLDOWN;
                     }
-                    await this.enqueue(view, async () => { signal.throwIfAborted(); delete view.draft.pending; await this.store.save(view.draft); });
-                    view.partial = '';
-                    if (view.panel && pending.request.priority !== 'prefetch') vscode.window.setStatusBarMessage('작업을 취소했습니다.', 3000);
+                    await finishCancellation();
                 }
             } catch (error) {
                 if (error instanceof DraftConflict) await this.enqueue(view, () => this.refresh(view));

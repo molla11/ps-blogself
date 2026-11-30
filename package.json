@@ -3,7 +3,7 @@
     "publisher": "Shinem-dev",
     "displayName": "ps-blogself",
     "description": "AI가 코드 수정 기록을 알고리즘 풀이 글로 정리해 줍니다.",
-    "version": "0.1.12",
+    "version": "0.1.13",
     "icon": "media/image/logo_ps_blogself1.png",
     "vsce": {
         "readmePath": "MARKETPLACE.md"
@@ -29,7 +29,7 @@
             "activitybar": [
                 {
                     "id": "ps-blogself-container",
-                    "title": "PS-Blogself",
+                    "title": "%sidebar.title%",
                     "icon": "media/image/logo_ps_blogself1.png"
                 }
             ]
@@ -39,7 +39,7 @@
                 {
                     "type": "webview",
                     "id": "psb.sidebar",
-                    "name": "PS-Blogself",
+                    "name": "%sidebar.title%",
                     "icon": "media/image/logo_ps_blogself1.png"
                 }
             ]
@@ -170,6 +170,7 @@
         "@lexical/utils": "0.53.0",
         "@vscode/codicons": "^0.0.44",
         "diff": "^8.0.3",
+        "jsonc-parser": "3.3.1",
         "lexical": "0.53.0",
         "markdown-it": "^14.1.0",
         "proper-lockfile": "^4.1.2",

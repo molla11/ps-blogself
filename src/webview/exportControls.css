@@ -1,0 +1,47 @@
+.export-controls {
+    --export-line: var(--vscode-widget-border, #80808055);
+    --export-surface: var(--vscode-menu-background, var(--vscode-editor-background, Canvas));
+    color: var(--vscode-foreground, CanvasText);
+    font-size: 12px;
+}
+.export-row, .export-files { display: flex; align-items: center; gap: 2px; }
+.export-row { flex-wrap: wrap; gap: 4px 8px; }
+.export-files { anchor-name: --export-files; margin-inline-start: auto; }
+.export-controls button {
+    display: inline-flex; align-items: center; gap: 6px; width: auto; min-height: 30px;
+    padding: 4px 8px; font: inherit; line-height: 1.4; color: inherit; background: transparent;
+    border: 1px solid transparent; border-radius: 4px; cursor: pointer;
+}
+.export-controls button:hover, .export-controls button:focus-visible {
+    background: var(--vscode-toolbar-hoverBackground, #80808024);
+    filter: none;
+}
+.export-controls button:disabled { opacity: .5; cursor: default; }
+.export-controls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.export-controls .export-icon { width: 30px; height: 30px; padding: 0; justify-content: center; }
+.export-controls #ghost-connect-btn {
+    background: var(--vscode-button-secondaryBackground, #80808020);
+    color: var(--vscode-button-secondaryForeground, inherit);
+}
+.export-controls #browser-export-btn {
+    width: 100%; justify-content: flex-start; margin-top: 5px; padding-top: 7px;
+    border-top: 1px solid var(--export-line); border-radius: 0;
+}
+.export-tip {
+    position: fixed; position-anchor: --export-files; position-area: bottom span-left;
+    justify-self: end; inset: auto; margin: 2px 0; position-try-fallbacks: flip-block;
+    width: max-content; max-width: calc(100vw - 28px); padding: 3px 7px; pointer-events: none;
+    background: var(--vscode-editorHoverWidget-background, var(--export-surface));
+    border: 1px solid var(--vscode-editorHoverWidget-border, var(--export-line)); border-radius: 4px;
+    color: var(--vscode-editorHoverWidget-foreground, inherit); font-size: 11px; font-weight: normal;
+}
+.export-icon[interestfor] { interest-delay: 200ms 100ms; }
+#ghost-actions {
+    position: fixed; inset: auto; position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    justify-self: start; margin: 3px 0; padding: 4px; min-width: 124px;
+    max-height: calc(100vh - 12px); overflow: auto;
+    background: var(--export-surface); color: inherit; border: 1px solid var(--export-line);
+    border-radius: 5px; box-shadow: 0 4px 12px var(--vscode-widget-shadow, #0002);
+}
+.export-controls #ghost-actions button { display: block; width: 100%; text-align: start; }

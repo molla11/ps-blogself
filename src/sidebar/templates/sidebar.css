@@ -725,20 +725,6 @@ label.config-box .switch { flex-shrink: 0; }
 #side-outline-list button { text-align: start; overflow-wrap: anywhere; background: transparent; color: var(--vscode-foreground); font-weight: 400; }
 #writer-article-options #side-outline-list button { justify-content: flex-start; }
 #side-outline-list button[data-level="3"], #side-outline-list button[data-level="4"] { padding-inline-start: 18px; }
-.writer-export-bar, .writer-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.writer-export-bar { gap: 4px 8px; margin-bottom: 6px; }
-#side-ghost-actions { border-inline-start: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); padding-inline-start: 6px; }
-.writer-export-actions button { width: 30px; padding: 0; color: var(--vscode-icon-foreground, var(--vscode-foreground)); background: transparent; interest-delay: 200ms 100ms; }
-.writer-export-actions button:hover { background: var(--vscode-toolbar-hoverBackground); }
-.writer-export-actions button[aria-disabled="true"] { opacity: .55; cursor: default; }
-.writer-export-actions [role="tooltip"] {
-    position: fixed; inset: auto; position-area: top span-right; justify-self: start;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
-    position-visibility: anchors-visible; max-width: calc(100vw - 16px); box-sizing: border-box;
-    margin: 4px 0; padding: 4px 7px; border: 1px solid var(--vscode-editorHoverWidget-border); border-radius: 3px;
-    color: var(--vscode-editorHoverWidget-foreground); background: var(--vscode-editorHoverWidget-background);
-    font: inherit; font-size: 12px; overflow-wrap: anywhere;
-}
 #writer-tools :is(button,select,summary):focus-visible, #library-toggle:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) {
     #library-toggle .codicon { transition: none; }

@@ -1,4 +1,6 @@
 import { connectWriterSidebar } from './writerSidebar.webview.js';
+import { renderMemoStream } from './memoStream.webview.js';
+import { renderExportControls } from '../../webview/exportControls';
 import { bindAuthorNotices } from './authorNotices.js';
 import { createArticleEditor } from './articleEditor.webview.js';
 import { renderArticlePreview, setArticleImagePolicy } from './articleImages.webview.js';
@@ -25,7 +27,7 @@ let model,
     versionNotices,
     restoreRequest;
 let ghostState = { connected: false };
-const updateSidebar = connectWriterSidebar(vscode, () => model, selectEditorMode, () => ghostState.connected);
+const updateSidebar = connectWriterSidebar(vscode, () => model, selectEditorMode, exportState);
 const showAuthorNotices = bindAuthorNotices();
 const dirty = new Set(),
     sent = new Map();
@@ -55,6 +57,7 @@ function markDisplayedWriting() {
 }
 function setWritingVisibility(visible) {
     if (visible && !writingVisible) viewedKeys.clear();
+    if (!visible && writingVisible) flushPendingEdits();
     writingVisible = visible;
     markDisplayedWriting();
 }
@@ -93,7 +96,11 @@ function stash() {
 function send(type, extra = {}, fields = false) {
     const id = String(++counter),
         payload = fields ? JSON.parse(JSON.stringify(form)) : undefined;
-    if (fields) sent.set(id, payload);
+    if (fields) {
+        clearTimeout(editTimer);
+        editTimer = undefined;
+        sent.set(id, payload);
+    }
     vscode.postMessage({ type, id, editToken: model?.editToken, ...(fields ? { fields: payload, dirtyKeys: [...dirty], planHistory } : {}), ...extra });
     return id;
 }
@@ -104,8 +111,12 @@ function changed(key) {
     el('save-status').textContent = '저장 중…';
     stash();
     clearTimeout(editTimer);
-    editTimer = setTimeout(() => send('save', {}, true), 250);
+    editTimer = setTimeout(flushPendingEdits, 250);
 }
+function flushPendingEdits() {
+    if (editTimer && dirty.size && model?.editable !== false) send('save', {}, true);
+}
+window.addEventListener('blur', flushPendingEdits);
 function value(id, text) {
     const node = el(id);
     if (node.value !== (text || '')) node.value = text || '';
@@ -120,13 +131,14 @@ function action(type, extra = {}) {
         ((type === 'prepare' && model.pendingKind === 'prepare_blog') || (type === 'generate' && model.pendingKind === 'write_blog'))) {
         type = 'retry';
     }
-    send(type, extra, true);
+    if (model?.editable === false && (type === 'prepare' || type === 'generate')) send(type, extra);
+    else send(type, extra, true);
 }
 // A closed notification leaves its decision pending. Only a new decision or the editor command reopens it.
 let lastDecision;
 function writingDecision() {
     if (!model || model.writingAllowed === false) return;
-    if (!model.editable) return 'ownership';
+    if (!model.editable) return;
     if (localRecovery) return 'recovery';
     if (model.candidate) return 'candidate';
 }
@@ -329,17 +341,17 @@ function renderEditorMode() {
 function updateAuthorNotices() {
     if (!model) return;
     const candidate = model.candidate ? model.candidateNotices : undefined;
-    if (activeTab === 'plan') showAuthorNotices('메모 알림', model.planNotices, '메모에 반영', candidate);
+    if (activeTab === 'plan') showAuthorNotices('메모 알림', el('plan-content').classList.contains('memo-replaced') ? [] : model.planNotices, '메모에 반영', candidate);
     else if (selectedVersion) showAuthorNotices('이전 버전 알림', versionNotices, '본문에 반영', candidate);
     else showAuthorNotices('현재 글 알림', streaming ? [] : model.articleNotices, '본문에 반영', candidate);
 }
 function renderVersions() {
-    renderGhost();
     const versions = model.versions || [], select = el('version-select');
     if (selectedVersion && !versions.some(version => version.id === selectedVersion)) {
         selectedVersion = '';
         readyVersion = '';
     }
+    renderGhost();
     const structure = JSON.stringify(versions);
     if (select.dataset.structure !== structure) {
         select.dataset.structure = structure;
@@ -368,10 +380,23 @@ function renderVersions() {
     el('current-article').hidden = browsing;
     el('version-preview').hidden = !browsing;
     updateAuthorNotices();
-    const exportDisabled = loading || (streaming && !browsing);
-    el('copy-btn').disabled = el('export-btn').disabled = el('export-html-btn').disabled = exportDisabled;
     renderEditorMode();
     markDisplayedWriting();
+}
+function renderMemoVersions() {
+    const versions = model.memoVersions || [], select = el('memo-version');
+    el('memo-versions').hidden = !versions.length;
+    const structure = JSON.stringify(versions);
+    if (select.dataset.structure !== structure) {
+        const previous = select.value;
+        select.replaceChildren(...versions.map(version => {
+            const date = new Date(version.at).toLocaleString('ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+            return new Option(`${date} · ${version.title || '제목 없음'}`, version.id);
+        }));
+        if (versions.some(version => version.id === previous)) select.value = previous;
+        select.dataset.structure = structure;
+    }
+    select.disabled = el('restore-memo-btn').disabled = !versions.length || model.editable === false || !!model.pending || !!model.running;
 }
 function chooseVersion(id) {
     if (restoreRequest || id === selectedVersion) return;
@@ -427,14 +452,17 @@ function render() {
     const failed = model.pending && !model.running && !!model.error;
     el('file-name').textContent = model.fileName;
     el('preparing').hidden = !!form.plan || busy;
-    el('prepare-empty-btn').hidden = (!!model.pending && !failed) || !!model.running || !!model.candidate;
+    el('prepare-empty-btn').hidden = !!form.plan || (!!model.pending && !failed) || !!model.running || !!model.candidate;
     el('preparing').querySelector('p').textContent = model.error
         ? '안내를 확인한 뒤 다시 시도할 수 있어요.'
-        : '코드의 변경사항을 순서대로 정리해 드릴게요.';
+        : '아직 생성된 메모가 없습니다.';
     el('plan-content').hidden = !form.plan;
     el('memo-updating').hidden = !model.updatingMemos;
+    renderMemoStream(model);
+    renderMemoVersions();
     el('cancel-write-btn').hidden = !(writing && busy && editable);
-    el('generate-btn').hidden = !el('cancel-write-btn').hidden;
+    el('generate-btn').hidden = !el('cancel-write-btn').hidden || (!form.plan && !form.markdown);
+    el('prepare-btn').hidden = !form.plan;
     el('generate-btn').disabled = !form.plan || (model.pending && !model.updatingMemos && !(failed && writing));
     el('generate-label').textContent = failed && writing ? '글쓰기 다시 시도' : model.pending && !model.updatingMemos
         ? (model.pendingKind === 'prepare_blog' || !form.plan ? '준비 중…' : '작성 중…')
@@ -477,13 +505,11 @@ function render() {
     document.querySelectorAll('input[type="range"]').forEach(node => { node.disabled = !editable; });
     el('prepare-empty-btn').disabled = false;
     el('contest-backend-notice').hidden = model.backendEnabled !== false;
-    if (!editable || model.backendEnabled === false) {
+    if (model.writingAllowed === false || model.backendEnabled === false || (!editable && (model.pending || model.running))) {
         for (const id of ['generate-btn', 'prepare-btn', 'prepare-empty-btn']) el(id).disabled = true;
     }
-    el('start-draft').textContent = form.plan ? '이 메모로 초안 만들기' : '풀이 메모로 이동';
-    el('start-draft').disabled = !!form.plan && el('generate-btn').disabled;
+    el('start-draft').hidden = !!form.plan;
     el('draft-hint').textContent = !form.plan ? '풀이 메모를 먼저 준비해 주세요.'
-        : !editable ? '초안을 만들려면 이 창으로 편집 권한을 가져오세요.'
         : model.backendEnabled === false ? '대회 모드에서는 AI 초안을 만들 수 없어요.'
         : '풀이 메모로 초안을 만든 뒤 여기에서 다듬으세요.';
     renderWritingModel();
@@ -492,11 +518,18 @@ function render() {
 }
 window.addEventListener('message', (event) => {
     const message = event.data;
+    if (message.type === 'memoStream') {
+        if (model?.pendingKind === 'prepare_blog' && model.pendingId === message.requestId) {
+            model.streamMemo = message.text;
+            renderMemoStream(model);
+            if (model.replacingMemos && !el('author-notices').hidden) updateAuthorNotices();
+        }
+        return;
+    }
     if (message.type === 'reviewWritingNotice') { showWritingDecision(true); return; }
     if (message.type === 'writingDecisionChoice') {
         if (!lastDecision || message.decisionId !== lastDecision.id || message.kind !== writingDecision() ||
             message.editToken !== model.editToken || message.candidateId !== (message.kind === 'candidate' ? model.candidateId : undefined)) return;
-        if (message.kind === 'ownership' && message.action === 'takeover') send('takeover');
         if (message.kind === 'recovery' && message.action === 'recover') recoverInput();
         if (message.kind === 'candidate' && ['applyCandidate', 'discardCandidate'].includes(message.action)) {
             action(message.action, { candidateId: model.candidateId });
@@ -530,7 +563,7 @@ window.addEventListener('message', (event) => {
         const request = imageRequests.get(message.id); if (request) { clearTimeout(request.timer); imageRequests.delete(message.id); if (message.type === 'imageReady') request.resolve(message); else request.reject(new Error(message.message)); }
         return;
     }
-    if (message.type === 'ghost') { ghostState = message.state; renderGhost(); return; }
+    if (message.type === 'ghost') { ghostState = message.state || { connected: false }; renderGhost(); return; }
     if (message.type === 'model') {
         el('sync-status').textContent = message.syncLabel || '';
         el('view-sync-failures').hidden = !message.hasSyncFailures;
@@ -543,10 +576,11 @@ window.addEventListener('message', (event) => {
             modelSelectionNotice = '';
         }
         if (message.ghost) ghostState = message.ghost;
-        renderGhost();
         if (message.editable === false || (model?.editToken && message.editToken !== model.editToken)) {
-            if (dirty.size) localRecovery = Object.fromEntries([...dirty].map(key => [key, structuredClone(form[key])]));
+            const unsaved = [...dirty].filter(key => JSON.stringify(form[key]) !== JSON.stringify(message[key]));
+            if (unsaved.length) localRecovery = Object.fromEntries(unsaved.map(key => [key, structuredClone(form[key])]));
             dirty.clear(); sent.clear(); clearTimeout(editTimer);
+            editTimer = undefined;
         }
         if (!dirty.has('plan') && (recoveryApplied || !recovered?.fields?.plan)) planHistory = message.historyVersion;
         model = message;
@@ -720,6 +754,10 @@ el('summary').addEventListener('input', (event) => {
     changed('plan');
 });
 el('prepare-empty-btn').addEventListener('click', () => action('prepare'));
+el('restore-memo-btn').addEventListener('click', () => {
+    clearTimeout(editTimer);
+    send('restoreMemo', { versionId: el('memo-version').value }, true);
+});
 el('version-select').addEventListener('change', event => chooseVersion(event.target.value));
 for (const [id, offset] of [['version-older-btn', 1], ['version-newer-btn', -1]]) {
     el(id).addEventListener('click', () => {
@@ -791,11 +829,8 @@ el('view-tabs').addEventListener('keydown', event => {
     el(next + '-tab').click();
 });
 el('start-draft').addEventListener('click', () => {
-    if (form.plan) el('generate-btn').click();
-    else {
-        el('plan-tab').focus();
-        el('plan-tab').click();
-    }
+    el('plan-tab').focus();
+    el('plan-tab').click();
 });
 window.addEventListener('resize', () => document.querySelectorAll('textarea').forEach(height));
 // Wrapped options and version controls can change height in narrow editor panes.
@@ -830,8 +865,9 @@ el('export-menu').addEventListener('toggle', event => {
     menu.style.left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
 });
 document.querySelectorAll('.action-menu').forEach(menu => menu.addEventListener('keydown', event => {
+    if (event.target.closest('[popover]') !== menu) return;
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const buttons = [...menu.querySelectorAll('button:not(:disabled), a[href]')].filter(button => !button.hidden);
+    const buttons = [...menu.querySelectorAll('button:not(:disabled)')].filter(button => !button.hidden && button.closest('[popover]') === menu);
     if (!buttons.length) return;
     event.preventDefault();
     const current = buttons.indexOf(document.activeElement);
@@ -847,15 +883,18 @@ document.querySelectorAll('.article-preview, .export-hint').forEach(container =>
     }
 }));
 
+function exportState() {
+    return {
+        connected: ghostState.connected, busy: !!ghostState.busy, published: ghostState.status === 'published',
+        hasEditor: !!ghostState.editorUrl, offline: model?.backendEnabled === false,
+        readOnly: streaming || model?.editable === false || !!selectedVersion,
+        fileDisabled: selectedVersion ? readyVersion !== selectedVersion : streaming,
+    };
+}
 function renderGhost() {
     const g = ghostState;
-    el('ghost-save-btn').textContent = g.busy ? 'Ghost 저장 중…' : g.status === 'published' ? 'Ghost 변경 사항 저장' : 'Ghost 초안 저장';
-    const offline = model?.backendEnabled === false;
-    el('ghost-save-btn').disabled = el('ghost-publish-btn').disabled = streaming || offline || !!g.busy || model?.editable === false || !!selectedVersion;
-    el('ghost-connect-btn').disabled = offline || !!g.busy;
-    el('ghost-open-btn').disabled = offline;
-    el('ghost-open-btn').hidden = !g.editorUrl;
-    el('ghost-publish-btn').hidden = g.status === 'published';
+    renderExportControls(exportState());
+    updateSidebar();
     el('ghost-status').hidden = !g.connected && !g.error;
     if (!g.connected && !g.busy && !g.error) {
         el('ghost-status').textContent = '';
@@ -863,8 +902,17 @@ function renderGhost() {
     }
     el('ghost-status').textContent = g.error || (g.busy ? 'Ghost에 저장하고 있어요. 계속 편집해도 됩니다.' : g.postId ? `${new URL(g.site).host} · ${g.status === 'published' ? '게시됨' : '초안'}${g.synced && !dirty.has('markdown') && !dirty.has('title') && !dirty.has('document') ? ' · 최신 내용 저장됨' : ' · 변경 사항을 저장해 주세요'}` : `${new URL(g.site).host} · Ghost에 연결됨`);
 }
-for (const [id, type] of [['ghost-save-btn', 'ghostSave'], ['ghost-publish-btn', 'ghostPublish'], ['ghost-connect-btn', 'ghostConnect'], ['ghost-open-btn', 'ghostOpen']]) {
-    el(id).onclick = () => { el('export-menu').hidePopover(); clearTimeout(editTimer); send(type, {}, type === 'ghostSave' || type === 'ghostPublish'); };
+for (const [id, type] of [['ghost-save-btn', 'ghostSave'], ['ghost-publish-btn', 'ghostPublish'], ['ghost-connect-btn', 'ghostConnect'], ['ghost-settings-btn', 'ghostConnect'], ['ghost-open-btn', 'ghostOpen']]) {
+    el(id).onclick = () => {
+        el('export-menu').hidePopover();
+        const save = type === 'ghostSave' || type === 'ghostPublish';
+        if (save) clearTimeout(editTimer);
+        send(type, {}, save);
+    };
 }
+el('browser-export-btn').onclick = () => {
+    el('export-menu').hidePopover();
+    send('openLink', { url: 'https://ps-blogself.shinem.dev/browser-extension' });
+};
 
 el('view-sync-failures').onclick = () => vscode.postMessage({ type: 'viewSyncFailures' });

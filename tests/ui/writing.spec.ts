@@ -96,7 +96,7 @@ test('document tabs stay visible and the empty article generates only on request
     await open(page);
     const memo = page.getByRole('tab', { name: '풀이 메모' });
     const article = page.getByRole('tab', { name: '본문 편집' });
-    const draft = page.getByRole('button', { name: '이 메모로 초안 만들기' });
+    const draft = page.locator('#generate-btn');
     const jobs = async () => (await messages(page)).filter((m: any) => ['prepare', 'generate'].includes(m.type));
     await model(page, { plan: undefined });
     await article.click();
@@ -105,7 +105,7 @@ test('document tabs stay visible and the empty article generates only on request
     await model(page, { backendEnabled: false });
     await article.click();
     await expect(draft).toBeDisabled();
-    await model(page, { editable: false });
+    await model(page, { editable: false, pending: true, running: true, pendingKind: 'prepare_blog' });
     await expect(draft).toBeDisabled();
     await model(page);
     await memo.click();
@@ -117,7 +117,8 @@ test('document tabs stay visible and the empty article generates only on request
         await memo.focus();
         await page.keyboard.press('ArrowRight');
         await expect(article).toBeFocused();
-        await expect(draft).toBeVisible();
+        if (linked) await expect(draft).toBeHidden();
+        else await expect(draft).toBeVisible();
         await expect(page.locator('#format-bar')).toBeHidden();
         await page.keyboard.press('Home');
         await expect(page.locator('#summary')).toHaveValue('집합으로 중복 탐색을 피했다.');
@@ -316,21 +317,51 @@ test('initial preparation can restart in the writer after cancellation from the 
     expect((await messages(page)).at(-1).type).toBe('prepare');
 });
 
-test('another window’s writer is read-only, follows live text, and can request editing ownership', async ({ page }) => {
+test('moving focus flushes pending input once before the autosave delay', async ({ page }) => {
+    await open(page);
+    await model(page);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.locator('#summary').fill('창을 옮기기 직전 입력');
+    await page.evaluate(() => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'writingVisibility', visible: false } }));
+    });
+    const saves = () => messages(page).then(all => all.filter((m: any) => m.type === 'save'));
+    expect(await saves()).toMatchObject([{ editToken: 'window-a', fields: { plan: { summary: '창을 옮기기 직전 입력' } } }]);
+    await page.clock.runFor(300);
+    expect(await saves()).toHaveLength(1);
+});
+
+test('a writer follows live text and keeps editing ownership out of the UI', async ({ page }) => {
     await open(page);
     await model(page, { editable: false, editToken: 'window-b' });
-    expect((await latestDecision(page)).kind).toBe('ownership');
+    await expect(page.getByText('읽기 전용', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '이 창에서 편집' })).toHaveCount(0);
     await expect(page.locator('#summary')).toHaveJSProperty('readOnly', true);
-    await expect(page.locator('#generate-btn')).toBeDisabled();
+    for (const [button, type] of [['#prepare-btn', 'prepare'], ['#generate-btn', 'generate']]) {
+        await page.locator(button).click();
+        const message = (await messages(page)).at(-1);
+        expect(message).toMatchObject({ type, editToken: 'window-b' });
+        expect(message.fields).toBeUndefined();
+    }
     await page.locator('#range-details > summary').click();
     await expect(page.locator('#range-start')).toBeDisabled();
     await model(page, { editable: false, editToken: 'window-b', plan: { ...plan, summary: '다른 창의 최신 수정' } });
     await expect(page.locator('#summary')).toHaveValue('다른 창의 최신 수정');
-    await chooseDecision(page, 'takeover', await latestDecision(page));
-    expect((await messages(page)).at(-1)).toMatchObject({ type: 'takeover', editToken: 'window-b' });
-    expect((await messages(page)).at(-1).fields).toBeUndefined();
+    for (const job of [{ pendingKind: 'prepare_blog' }, { pendingKind: 'prepare_blog', updatingMemos: true }, { pendingKind: 'write_blog' }]) {
+        await model(page, { editable: false, editToken: 'window-b', pending: true, running: true, ...job });
+        await expect(page.locator('#prepare-btn')).toBeDisabled();
+        await expect(page.locator('#generate-btn')).toBeDisabled();
+        await expect(page.locator('#cancel-write-btn')).toBeHidden();
+    }
+    await model(page, { editable: false, editToken: 'window-b', backendEnabled: false });
+    await expect(page.locator('#prepare-btn')).toBeDisabled();
+    await expect(page.locator('#generate-btn')).toBeDisabled();
+    await model(page, { editable: false, editToken: 'window-b', title: '기존 글', markdown: '기존 본문' });
+    await page.getByRole('button', { name: '글 다시 쓰기', exact: true }).click();
+    expect((await messages(page)).at(-1)).toMatchObject({ type: 'generate', editToken: 'window-b' });
     await model(page, { editToken: 'new-window-a' });
-    await expect(page.locator('#ownership-box')).toHaveCount(0);
     await expect(page.locator('#summary')).toHaveJSProperty('readOnly', false);
     await expect(page.locator('#generate-btn')).toBeEnabled();
 });
@@ -340,7 +371,7 @@ test('losing ownership preserves unsaved input for explicit recovery', async ({ 
     await model(page);
     await page.locator('#summary').fill('아직 저장하지 못한 설명');
     await model(page, { editable: false, editToken: 'window-b' });
-    expect((await latestDecision(page)).kind).toBe('ownership');
+    expect(await latestDecision(page)).toBeUndefined();
     await expect(page.locator('#summary')).toHaveValue(plan.summary);
     expect((await messages(page)).some((m: any) => m.kind === 'recovery')).toBe(false);
     expect((await page.evaluate(() => (window as any).__saved)).localRecovery.plan.summary).toBe('아직 저장하지 못한 설명');
@@ -382,7 +413,7 @@ test('private notices follow the active memo, article, candidate and previous ve
     const summaryTop = (await page.locator('#summary').boundingBox())!.y;
     await toggle.hover();
     const bounds = (await page.locator('#notice-panel').boundingBox())!;
-    expect(page.viewportSize()!.width - bounds.x - bounds.width).toBeLessThan(24);
+    expect(bounds.x).toBeLessThan(24);
     expect((await page.locator('#summary').boundingBox())!.y).toBe(summaryTop);
     await expect(memos.locator('summary')).toHaveText('코드 · 경계값 <b>확인</b>');
     await expect(memos.locator('b')).toHaveCount(0);
@@ -478,11 +509,14 @@ test('article tools in the sidebar use the live draft and the selected version',
     await expect(sidebar.getByRole('tablist', { name: '글 작성 화면' })).toHaveCount(0);
     await expect(page.getByRole('tab')).toHaveText(['풀이 메모', '본문 편집']);
     await expect(sidebar.getByRole('button', { name: '글쓰기', exact: true })).toBeVisible();
+    await expect(page.locator('#generate-btn')).toBeHidden();
+    await expect(page.locator('#prepare-btn')).toBeHidden();
     await expect(sidebar.locator('#writer-article-options')).toBeHidden();
     await model(page, { pending: true, running: true, pendingKind: 'write_blog', status: '글을 작성하고 있어요…' });
     await refreshSidebar();
     await expect(sidebar.locator('#side-progress-box')).toHaveCount(0);
     await expect(sidebar.getByRole('button', { name: '글쓰기', exact: true })).toBeHidden();
+    await expect(page.locator('#cancel-write-btn')).toBeHidden();
     await clickTool('글 작성 취소');
     expect((await messages(page)).at(-1).type).toBe('cancel');
     const article = { title: '현재 제목', markdown: '## 접근\n\n현재 본문', versions };
@@ -496,6 +530,7 @@ test('article tools in the sidebar use the live draft and the selected version',
     await model(page, { ...article, showAdvancedWritingViews: true });
     await refreshSidebar();
     const rewrite = sidebar.getByRole('button', { name: '글 다시 쓰기', exact: true });
+    await expect(page.locator('#generate-btn')).toBeHidden();
     const buttonBottom = await rewrite.evaluate(button => button.getBoundingClientRect().bottom);
     for (const id of ['side-view-modes', 'side-history', 'side-outline', 'side-export']) {
         const section = sidebar.locator('#' + id);
@@ -509,6 +544,31 @@ test('article tools in the sidebar use the live draft and the selected version',
     await clickTool('Markdown');
     await page.locator('#article-body').fill('방금 고친 본문');
     await sidebar.locator('#side-export summary').click();
+    await expect(sidebar.getByRole('button', { name: 'API 연동하기' })).toBeVisible();
+    await expect(sidebar.locator('#ghost-logo-btn')).toBeHidden();
+    for (const name of ['Markdown 파일 저장', 'Markdown 복사', 'HTML 파일 저장']) {
+        const icon = sidebar.getByRole('button', { name, exact: true });
+        await expect(icon.locator('svg')).toBeVisible();
+        await icon.hover();
+        await expect(icon.getByRole('tooltip')).toBeVisible();
+        await icon.focus();
+        await sidebar.mouse.move(0, 0);
+        await sidebar.keyboard.press('Tab');
+        await sidebar.keyboard.press('Shift+Tab');
+        await expect(icon.getByRole('tooltip')).toBeVisible();
+    }
+    await clickTool('브라우저로 내보내기');
+    expect((await messages(page)).findLast((m: any) => m.type === 'openLink')).toMatchObject({
+        url: 'https://ps-blogself.shinem.dev/browser-extension',
+    });
+    await deliver(page, { type: 'ghost', state: { connected: true, site: 'https://example.com/' } });
+    await refreshSidebar();
+    await expect(sidebar.locator('#ghost-actions')).toBeHidden();
+    await sidebar.getByRole('button', { name: 'Ghost 내보내기' }).click();
+    await expect(sidebar.locator('#ghost-save-btn')).toBeInViewport();
+    await clickTool('연결 설정');
+    expect((await messages(page)).findLast((m: any) => m.type === 'ghostConnect')).toBeDefined();
+    await expect(sidebar.locator('#ghost-actions')).toBeHidden();
     await clickTool('Markdown 복사');
     expect((await messages(page)).findLast((m: any) => m.type === 'copy').fields.markdown).toBe('방금 고친 본문');
     await clickTool('이전 버전');
@@ -555,49 +615,79 @@ test('sidebar export icons explain their actions and follow the Ghost connection
     const menu = sidebar.locator('#side-export');
     const summary = menu.locator('summary');
     await summary.click();
-    const files = menu.getByRole('group', { name: '파일 저장 및 복사' });
+    const files = menu.getByRole('group', { name: '파일로 내보내기' });
+    const launcher = menu.getByRole('button', { name: 'Ghost 내보내기' });
+    const connect = menu.getByRole('button', { name: 'API 연동하기' });
     const ghost = menu.getByRole('group', { name: 'Ghost', exact: true });
-    const tip = menu.getByRole('tooltip');
     await expect(files.getByRole('button')).toHaveCount(3);
-    for (const name of ['Markdown 파일 저장', 'HTML 파일 저장', 'Markdown 복사']) {
-        const control = files.getByRole('button', { name, exact: true });
-        await expect(control).toHaveText('');
-        await expect(control.locator('.codicon')).toHaveCount(1);
-        await control.hover();
-        await expect(tip).toHaveText(name);
-    }
-    await expect(ghost.getByRole('button')).toHaveCount(1);
-    await expect(ghost.getByRole('button', { name: 'Ghost 연결 설정' })).toBeVisible();
-    await sidebar.mouse.move(0, 0);
+    await expect(connect).toBeVisible();
+    await expect(launcher).toBeHidden();
     await summary.focus();
     await sidebar.keyboard.press('Tab');
-    await expect(files.getByRole('button', { name: 'Markdown 파일 저장' })).toBeFocused();
-    await expect(tip).toHaveText('Markdown 파일 저장');
+    await expect(connect).toBeFocused();
+    await sidebar.keyboard.press('Tab');
+    const markdown = files.getByRole('button', { name: 'Markdown 파일 저장' });
+    await expect(markdown).toBeFocused();
+    await expect(markdown.getByRole('tooltip')).toHaveText('Markdown 파일 저장 (.md)');
     await sidebar.keyboard.press('Escape');
-    await expect(tip).toHaveCount(0);
+    await expect(markdown.getByRole('tooltip')).toBeHidden();
 
     const state = { connected: true, site: 'https://ghost.example/', postId: '42', editorUrl: 'https://ghost.example/ghost/' };
     await deliver(page, { type: 'ghost', state: { ...state, status: 'draft' } });
     await refresh();
-    await expect(ghost.getByRole('button', { name: 'Ghost에 게시…' })).toBeEnabled();
+    await launcher.click();
+    await expect(ghost.getByRole('button', { name: '게시…' })).toBeEnabled();
     await expect(ghost.getByRole('button', { name: 'Ghost에서 열기' })).toBeEnabled();
     await deliver(page, { type: 'ghost', state: { ...state, status: 'published' } });
     await refresh();
-    await expect(ghost.getByRole('button', { name: 'Ghost에 게시…' })).toHaveCount(0);
-    await expect(ghost.getByRole('button', { name: 'Ghost 변경 사항 저장' })).toBeEnabled();
+    await expect(ghost.getByRole('button', { name: '게시…' })).toBeHidden();
+    await expect(ghost.getByRole('button', { name: '변경 사항 저장' })).toBeEnabled();
     await deliver(page, { type: 'ghost', state: { ...state, busy: true } });
     await refresh();
-    const busy = ghost.getByRole('button', { name: 'Ghost 저장 중…' });
-    await expect(busy).toBeDisabled();
-    await busy.focus();
-    await expect(tip).toHaveText('Ghost 저장 중…');
-    const before = (await messages(sidebar)).length;
-    await busy.press('Enter');
-    expect((await messages(sidebar)).length).toBe(before);
+    await expect(ghost.getByRole('button', { name: '저장 중…' })).toBeDisabled();
+    await expect(ghost.getByRole('button', { name: '연결 설정' })).toBeDisabled();
     await deliver(page, { type: 'ghost', state: { connected: false } });
     await refresh();
-    await expect(tip).toHaveCount(0);
-    await expect(ghost.getByRole('button')).toHaveCount(1);
+    await expect(ghost).toBeHidden();
+    await expect(launcher).toBeHidden();
+    await expect(connect).toBeEnabled();
+});
+
+test('closing the sidebar exposes the page actions and keeps notices clear on narrow editors', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 600 });
+    await open(page);
+    const setSidebar = (linked: boolean) => page.evaluate(linked =>
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'writerSidebar', linked, available: true } })), linked);
+    const notice = { source: 'code', title: '입력 범위 확인', detail: '경계값 확인' };
+    await model(page, { plan: undefined });
+    await setSidebar(true);
+    await expect(page.locator('#prepare-empty-btn')).toBeHidden();
+    await setSidebar(false);
+    await page.getByRole('button', { name: '메모 생성', exact: true }).click();
+    expect((await messages(page)).at(-1).type).toBe('prepare');
+    await model(page, { planNotices: [notice] });
+    const generate = page.locator('#generate-btn'), prepare = page.locator('#prepare-btn');
+    await expect(prepare).toBeVisible();
+    await expect(generate).toBeVisible();
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    const viewport = page.viewportSize()!, button = (await generate.boundingBox())!;
+    expect(viewport.width - button.x - button.width).toBeCloseTo(12, 0);
+    expect(viewport.height - button.y - button.height).toBeCloseTo(12, 0);
+    for (const id of ['notice-toggle', 'open-writer-sidebar']) {
+        const left = (await page.locator('#' + id).boundingBox())!;
+        expect(left.x + left.width).toBeLessThan((await prepare.boundingBox())!.x);
+    }
+    await page.locator('#notice-toggle').click();
+    const panel = (await page.locator('#notice-panel').boundingBox())!;
+    expect(panel.x).toBeLessThan(24);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width);
+    await page.keyboard.press('Escape');
+    await model(page, { title: '완성한 글', markdown: '본문' });
+    await setSidebar(true);
+    await expect(generate).toBeHidden();
+    await setSidebar(false);
+    await page.getByRole('button', { name: '글 다시 쓰기', exact: true }).click();
+    expect((await messages(page)).at(-1).type).toBe('generate');
 });
 
 test('contest writing keeps tools in a local drawer and preserves the draft when the main sidebar returns', async ({ page }) => {

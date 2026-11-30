@@ -50,7 +50,9 @@ async function main() {
                     PSB_HOST_SANDBOX: sandbox,
                     PSB_HOST_STAGE: stage,
                     PSB_CDP_PORT: String(cdpPort),
-                    PSB_API_URL: apiUrl,
+                    // The writer must activate even if the backend becomes unavailable after preflight.
+                    PSB_API_URL: stage === 'first' ? 'http://127.0.0.1:0/api' : apiUrl,
+                    PSB_TEST_API_URL: apiUrl,
                     PSB_TEST_AUTO_GHOST_MODE: process.env.PSB_TEST_AUTO_GHOST_MODE || '',
                 },
                 launchArgs: [
@@ -70,13 +72,14 @@ async function main() {
             });
         }
         const requests = await inspectRequests();
-        if (requests.length !== 5)
+        if (requests.length !== 7)
             throw new Error(
                 'Unexpected number of writing and memo requests: ' + requests.length,
             );
         const source = requests[0].source;
         assert.equal(source.initialCode, initialCode, 'rapid saves keep the original baseline');
         assert.equal(source.changes.length, 1, 'rapid saves in one edit session form a single memo change');
+        assert.ok(source.changes[0].checkpoint, 'memo preparation retains the save checkpoint');
         assert.equal(source.finalCode, 'total = 0\nfor value in [1, 2, 3]:\n    total += value\nprint(total)\n', 'the memo includes the latest saved code');
         await fs.writeFile(path.join(sandbox, 'requests.json'), JSON.stringify(requests, null, 2));
         console.log('HOST_TEST_ARTIFACTS=' + sandbox);

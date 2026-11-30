@@ -36,6 +36,9 @@ test('the summary stays visible above the title card and separate memos form a t
     });
     await expect(page.locator('.step').first()).toHaveCSS('background-color', theme.backgroundColor);
     await expect(page.locator('.step').first()).toHaveCSS('border-top-color', theme.borderTopColor);
+    await expect(page.locator('.step').first()).toHaveCSS('border-top-style', 'solid');
+    const connector = page.locator('#steps .memo-insertion').first();
+    expect(await connector.evaluate(node => getComputedStyle(node, '::after').borderBottomStyle)).toBe('solid');
     for (const width of [1050, 500, 360, 320]) {
         await page.setViewportSize({ width, height: 900 });
         const panel = (await page.locator('#plan-view').boundingBox())!;

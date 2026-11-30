@@ -26,6 +26,10 @@ const esbuildProblemMatcherPlugin = {
 };
 
 async function main() {
+    const { version } = JSON.parse(await fs.readFile('package.json', 'utf8'));
+    // VS Code capitalizes native sidebar titles. The sans-serif small v keeps its case in both header styles.
+    const sidebarTitle = `PS-Blogself (\u{1D5CF}${version})`;
+    await fs.writeFile('package.nls.json', JSON.stringify({ 'sidebar.title': sidebarTitle }, null, 2) + '\n');
     await fs.mkdir('media/codicons', { recursive: true });
     for (const file of ['codicon.css', 'codicon.ttf']) {
         await fs.copyFile(`node_modules/@vscode/codicons/dist/${file}`, `media/codicons/${file}`);

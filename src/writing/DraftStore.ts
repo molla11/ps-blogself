@@ -36,7 +36,7 @@ function writeStored(file: string, draft: StoredDraft) {
 }
 
 export class DraftConflict extends Error {
-    constructor() { super('다른 창에서 글이 변경되었습니다. 최신 내용을 확인한 뒤 이 창에서 편집해 주세요.'); }
+    constructor() { super('다른 창에서 글이 변경되어 최신 내용을 다시 불러왔습니다.'); }
 }
 export class DraftStore {
     private writes = new Map<string, Promise<unknown>>();
@@ -117,11 +117,16 @@ export class DraftStore {
         });
     }
     owns(draft: WritingDraft) { return draft.editor?.owner.id === this.session.id; }
-    async open(initial: WritingDraft, takeover = false): Promise<WritingDraft> {
+    async open(initial: WritingDraft, takeOverFrom?: string, stillRequested = () => true): Promise<WritingDraft> {
         const owner = await this.session.owner();
         return withFileLock(this.file(initial.filePath), async () => {
-            const draft: StoredDraft = await this.readStored(initial.filePath) || structuredClone(initial);
-            if (!this.owns(draft) && (takeover || !await WindowSession.alive(draft.editor?.owner))) {
+            const saved = await this.readStored(initial.filePath);
+            if (!saved && takeOverFrom !== undefined) throw new DraftConflict();
+            const draft: StoredDraft = saved || structuredClone(initial);
+            const canClaim = !this.owns(draft) && (takeOverFrom === undefined
+                ? !await WindowSession.alive(draft.editor?.owner)
+                : !draft.pending && draft.editor?.token === takeOverFrom);
+            if (canClaim && stillRequested()) {
                 draft.editor = { owner, token: randomUUID() };
                 draft.storageVersion = (draft.storageVersion || 0) + 1;
                 await writeStored(this.file(draft.filePath), draft);

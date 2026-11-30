@@ -1,3 +1,5 @@
+import { renderExportControls } from '../../webview/exportControls';
+
 export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
     const el = id => document.getElementById(id);
     const main = el('main-view'), tools = el('writer-tools'), library = el('file-library'), toggle = el('library-toggle');
@@ -23,29 +25,6 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
     function send(action, value) {
         if (filePath) vscode.postMessage({ type: 'writerAction', filePath, action, value });
     }
-    const exportButtons = Array.from(el('side-export').querySelectorAll('button'), control => {
-        const action = control.dataset.writerAction;
-        const tip = document.createElement('span');
-        tip.id = 'side-tip-' + action;
-        tip.popover = 'hint';
-        tip.setAttribute('role', 'tooltip');
-        control.setAttribute('interestfor', tip.id);
-        control.setAttribute('aria-labelledby', tip.id);
-        control.after(tip);
-        return { action, control, tip };
-    });
-    function renderExports(actions) {
-        for (const { action, control, tip } of exportButtons) {
-            const state = actions.find(item => item.action === action);
-            control.hidden = !state;
-            if (state) {
-                if (tip.textContent !== state.label) tip.textContent = state.label;
-                control.setAttribute('aria-disabled', String(state.disabled));
-            } else if (tip.matches(':popover-open')) {
-                tip.hidePopover();
-            }
-        }
-    }
     function renderOutline(headings) {
         const list = el('side-outline-list'), key = JSON.stringify(headings);
         if (list.dataset.headings === key) return;
@@ -62,9 +41,10 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
         el('side-outline-empty').hidden = headings.length > 0;
     }
     tools.addEventListener('click', event => {
-        const target = event.target.closest('button[data-writer-action]');
+        const target = event.target.closest('button[data-writer-action], .export-controls button:not([popovertarget])');
         if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true') return;
-        send(target.dataset.writerAction, target.dataset.value);
+        if (target.closest('#ghost-actions')) el('ghost-actions').hidePopover();
+        send(target.dataset.writerAction || target.id, target.dataset.value);
     });
     tools.addEventListener('change', event => {
         const target = event.target.closest('select[data-writer-action]');
@@ -91,11 +71,15 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
         el('sidebar-home-btn').hidden = !contextual;
         toggle.hidden = !contextual;
         if (previousFile !== filePath) {
+            el('ghost-actions').hidePopover();
             for (const id of ['side-outline', 'side-export']) el(id).open = false;
             if (filePath) onFileChange(filePath);
             expandForHeight();
         }
-        if (!writer) return;
+        if (!writer) {
+            el('ghost-actions').hidePopover();
+            return;
+        }
         const c = writer.controls, plan = c.tab === 'plan';
         el('writer-file-name').textContent = writer.fileName;
         el('writer-file-name').title = filePath;
@@ -109,7 +93,7 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
         button('prepare').classList.toggle('secondary', c.hasPlan);
         button('prepare').textContent = c.prepareLabel;
         button('cancelWrite').hidden = !c.showCancelWrite;
-        button('generate').hidden = c.showCancelWrite || (plan ? !c.hasPlan : !c.hasArticle);
+        button('generate').hidden = c.showCancelWrite || (!c.hasPlan && !c.hasArticle);
         button('generate').textContent = c.generateLabel;
         button('generate').disabled = c.generateDisabled;
         button('restore').hidden = c.restoreHidden;
@@ -121,7 +105,7 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
         for (const mode of ['edit', 'source', 'preview']) button(mode).setAttribute('aria-pressed', String(c.editorMode === mode));
         el('side-outline').hidden = c.browsingVersion || c.editorMode !== 'edit';
         renderOutline(c.headings);
-        renderExports(c.exports);
+        renderExportControls(c.exports);
         button('viewSyncFailures').hidden = !c.hasSyncFailures;
         for (const [id, text] of [['side-sync-status', c.syncStatus || ''], ['side-save-status', c.saveStatus], ['side-ghost-status', c.ghostStatus]]) {
             const node = el(id);

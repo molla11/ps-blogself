@@ -36,6 +36,7 @@ export interface WritingRequest {
     model?: WritingModel;
     kind: 'prepare_blog' | 'write_blog';
     supportsAuthorNotices?: boolean;
+    supportsMemoStreaming?: boolean;
     requestId: string;
     source: WritingSource;
     plan?: WritingPlan & { edits?: MemoEdit[] };
@@ -112,6 +113,7 @@ export interface WritingDraft extends WritingPreferences {
     lastPreparation?: { index: number; hash: string; at: number };
     preparedPlanHash?: string;
     memoOriginals?: MemoOriginals;
+    memoArchive?: { versions: MemoVersion[]; histories: Record<string, FileHistory> };
     declinedMemo?: { historyId: string; hash: string; timestamp: number };
     pending?: {
         request: WritingRequest;
@@ -130,6 +132,49 @@ export interface WritingDraft extends WritingPreferences {
     articleVersions: ArticleVersion[];
     /** Only newly generated articles opt into unread notifications. Legacy drafts have none. */
     newArticleKeys?: string[];
+}
+
+interface MemoVersion {
+    id: string;
+    at: number;
+    plan: WritingPlan;
+    fingerprint: string;
+    historyKey: string;
+    memoOriginals?: MemoOriginals;
+    planNotices?: AuthorNotice[];
+    preparedPlanHash?: string;
+    preparationKey?: string;
+    lastPreparation?: WritingDraft['lastPreparation'];
+}
+
+function archiveMemo(draft: WritingDraft) {
+    if (!draft.plan) return;
+    const archive = draft.memoArchive ??= { versions: [], histories: {} };
+    const { plan, fingerprint, memoOriginals, planNotices, preparedPlanHash, preparationKey, lastPreparation } = draft;
+    const historyKey = createHash('sha256').update(JSON.stringify(draft.history)).digest('hex');
+    archive.versions.unshift(structuredClone({ id: randomUUID(), at: Date.now(), plan, fingerprint, historyKey,
+        memoOriginals, planNotices, preparedPlanHash, preparationKey, lastPreparation }));
+    archive.histories[historyKey] ??= structuredClone(draft.history);
+    archive.versions.splice(20);
+    const used = new Set(archive.versions.map(version => version.historyKey));
+    for (const key of Object.keys(archive.histories)) if (!used.has(key)) delete archive.histories[key];
+}
+
+export function restoreMemoVersion(draft: WritingDraft, id: string) {
+    const archive = draft.memoArchive;
+    const version = archive?.versions.find(entry => entry.id === id);
+    const history = version && archive?.histories[version.historyKey];
+    if (!archive || !version || !history) throw new Error('이전 메모를 찾을 수 없습니다. 버전을 다시 선택해 주세요.');
+    if (draft.pending) throw new Error('진행 중인 작업을 마친 뒤 메모를 복원해 주세요.');
+    archive.versions = archive.versions.filter(entry => entry !== version);
+    archiveMemo(draft);
+    const last = draft.history.snapshots.at(-1);
+    if (last) draft.declinedMemo = { historyId: draft.history.id, timestamp: last.timestamp, hash: last.hash };
+    const { plan, fingerprint, memoOriginals, planNotices, preparedPlanHash, preparationKey, lastPreparation } = version;
+    Object.assign(draft, { plan, history, fingerprint, memoOriginals, planNotices, preparedPlanHash, preparationKey, lastPreparation });
+    if (draft.candidate?.plan) delete draft.candidate;
+    draft.revision++;
+    draft.updatedAt = Date.now();
 }
 
 // Compare without changing the stored text: indentation and spaces within a line
@@ -382,8 +427,8 @@ function planFingerprint(plan: WritingPlan): string {
 }
 
 export function preparationBaseRevision(draft: WritingDraft, automatic: boolean): number {
-    if (!draft.plan || (automatic && planFingerprint(draft.plan) === draft.preparedPlanHash)) return draft.revision;
-    // Regeneration of an edited or legacy plan needs the author's explicit acceptance.
+    if (!automatic || !draft.plan || planFingerprint(draft.plan) === draft.preparedPlanHash) return draft.revision;
+    // Background preparation must preserve edited and legacy memos.
     return -1;
 }
 
@@ -404,6 +449,8 @@ export function mergeResult(
         return;
     }
     if (result.plan) {
+        archiveMemo(draft);
+        if (draft.candidate?.plan) delete draft.candidate;
         draft.memoOriginals = { title: result.plan.title, summary: result.plan.summary, steps: {} };
         rememberAiSteps(result.plan.steps, draft.memoOriginals.steps);
         draft.plan = result.plan;

@@ -1,0 +1,33 @@
+<div class="export-controls">
+    <div class="export-row">
+        <button id="ghost-connect-btn" type="button">API 연동하기</button>
+        <button id="ghost-logo-btn" class="export-icon" type="button" aria-label="Ghost 내보내기" title="Ghost 내보내기" popovertarget="ghost-actions" hidden>
+            <!-- Ghost orb from https://docs.ghost.org/logos -->
+            <img src="{{ghostLogoUri}}" width="24" height="24" alt="">
+        </button>
+        <div id="ghost-actions" popover="auto" role="group" aria-label="Ghost">
+            <button id="ghost-save-btn" type="button" autofocus>초안 저장</button>
+            <button id="ghost-publish-btn" type="button">게시…</button>
+            <button id="ghost-open-btn" type="button" hidden>Ghost에서 열기</button>
+            <button id="ghost-settings-btn" type="button">연결 설정</button>
+        </div>
+        <div class="export-files" role="group" aria-label="파일로 내보내기">
+            <button id="export-btn" class="export-icon" type="button" aria-label="Markdown 파일 저장" interestfor="export-tip-markdown">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l4 4v14H4z M8 3v6h8V3 M8 21v-8h8v8"/></svg>
+                <span class="export-tip" id="export-tip-markdown" role="tooltip" popover="hint">Markdown 파일 저장 (.md)</span>
+            </button>
+            <button id="copy-btn" class="export-icon" type="button" aria-label="Markdown 복사" interestfor="export-tip-copy">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
+                <span class="export-tip" id="export-tip-copy" role="tooltip" popover="hint">Markdown을 클립보드에 복사</span>
+            </button>
+            <button id="export-html-btn" class="export-icon" type="button" aria-label="HTML 파일 저장" interestfor="export-tip-html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-4-13-3 18"/></svg>
+                <span class="export-tip" id="export-tip-html" role="tooltip" popover="hint">HTML 파일 저장 (.html)</span>
+            </button>
+        </div>
+    </div>
+    <button id="browser-export-btn" type="button" title="브라우저 확장 설치 안내">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 9h18"/></svg>
+        브라우저로 내보내기
+    </button>
+</div>

@@ -87,3 +87,67 @@ test('native retry applies to the current failed draft and keeps unsaved edits',
     await retry();
     expect(await retries()).toHaveLength(1);
 });
+
+test('memo text appears inside cards as JSON arrives and only the completed plan becomes editable', async ({ page }) => {
+    await openWebview(page);
+    const preparing = { plan: undefined, pendingKind: 'prepare_blog', pendingId: 'memo-1' };
+    const prefix = '{"title":"풀이","summary":"첫 줄\\n둘째","steps":[{"title":"경계","body":"<img> ';
+    await update(page, { ...preparing, streamMemo: '{"title":"풀' }); // Reconnect with the latest prefix.
+    const preview = page.locator('#memo-stream');
+    await expect(preview.getByRole('heading', { name: '풀', exact: true })).toBeVisible();
+    const publish = (requestId: string, text: string) => page.evaluate(data => {
+        window.dispatchEvent(new MessageEvent('message', { data }));
+    }, { type: 'memoStream', requestId, text });
+    await publish('memo-1', prefix + '한');
+    await expect(preview.locator('.step p')).toHaveText('<img> 한');
+    await expect(preview.locator('img, input, textarea')).toHaveCount(0);
+    await publish('old-job', '{"title":"지난 요청"');
+    await expect(preview.locator('.step p')).toHaveText('<img> 한');
+    await publish('memo-1', prefix + '한글"},{"title":"다음","body":"두 번째');
+    await expect(preview.locator('.step p')).toHaveText(['<img> 한글', '두 번째']);
+    expect(await page.evaluate(() => (window as any).__saved.fields)).toEqual({});
+    await update(page, { pending: false, running: false, plan });
+    await expect(preview).toBeHidden();
+    await expect(page.locator('#summary')).toBeEditable();
+    await expect(page.locator('#summary')).toHaveValue(plan.summary);
+});
+
+test('manual regeneration replaces the cards at the first SSE chunk and recovers the saved memo on interruption', async ({ page }) => {
+    await openWebview(page);
+    const pending = { pendingKind: 'prepare_blog', pendingId: 'regen', replacingMemos: true };
+    await update(page, pending);
+    const saved = page.locator('#plan-content'), preview = page.locator('#memo-stream');
+    await expect(saved).toBeVisible();
+    await expect(preview).toBeHidden();
+    const stream = (text: string) => page.evaluate(text => window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'memoStream', requestId: 'regen', text },
+    })), text);
+    await stream('{');
+    await expect(saved).toBeHidden();
+    await expect(preview).toBeVisible();
+    await stream('{"summary":"새 풀이');
+    await expect(preview).toContainText('새 풀이');
+    await update(page, { ...pending, running: false, error: '연결 실패' });
+    await expect(preview).toBeHidden();
+    await expect(saved).toBeVisible();
+    await expect(page.locator('#summary')).toHaveValue(plan.summary);
+});
+
+test('background memo previews preserve focused edits and disappear after a failure or cancellation', async ({ page }) => {
+    await openWebview(page);
+    const background = { pendingKind: 'prepare_blog', updatingMemos: true, appendingMemos: true };
+    await update(page, background);
+    await page.locator('#summary').fill('직접 고친 설명');
+    const partial = '{"steps":[{"body":"추가 설명';
+    await update(page, { ...background, streamMemo: partial });
+    await expect(page.locator('#plan-content + #memo-stream')).toContainText('추가 설명');
+    await expect(page.locator('#summary')).toBeFocused();
+    await expect(page.locator('#summary')).toHaveValue('직접 고친 설명');
+    for (const terminal of [{ error: '연결 실패', running: false }, { pending: false, running: false }]) {
+        await update(page, { ...background, streamMemo: partial, ...terminal });
+        await expect(page.locator('#memo-stream')).toBeHidden();
+        await expect(page.locator('#summary')).toHaveValue('직접 고친 설명');
+    }
+    const fields = await page.evaluate(() => (window as any).__saved.fields);
+    expect(JSON.stringify(fields)).not.toContain('추가 설명');
+});

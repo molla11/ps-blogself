@@ -50,7 +50,7 @@ process.on('message', async ({ id, action, data }) => {
                 subscriptions.push(settings.watch(() => { updates++; }));
                 storageManager.init({ globalStorageUri: uri(data.directory), subscriptions });
                 break;
-            case 'claim': draft = await store.open(newDraft(data.history), !!data.takeover); value = { draft, editable: store.owns(draft) }; break;
+            case 'claim': draft = await store.open(newDraft(data.history), data.takeOverFrom, () => data.focused !== false); value = { draft, editable: store.owns(draft) }; break;
             case 'edit': Object.assign(draft, data); await store.save(draft); value = draft; break;
             case 'read': value = await store.read(data); break;
             case 'release': await store.release(data); break;

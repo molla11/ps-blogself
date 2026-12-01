@@ -106,14 +106,25 @@ function renderWritingActivity(row) {
     const activity = writingActivities.get(row.dataset.path);
     let region = row.querySelector('.log-writing');
     if (!region) { region = document.createElement('span'); region.className = 'log-writing'; row.append(region); }
+    const state = [activity?.notes, activity?.articles, activity?.unreadArticles, activity?.generating].join(':');
+    if (region.dataset.activity === state) return;
+    region.dataset.activity = state;
     region.replaceChildren();
     for (const [key, label] of [['notes', '메모'], ['articles', '글']]) {
         const count = activity?.[key];
-        if (!Number.isSafeInteger(count) || count <= 0) continue;
+        const generating = activity?.generating === key;
+        if (!generating && (!Number.isSafeInteger(count) || count <= 0)) continue;
         const item = document.createElement('span'); item.className = 'log-writing-count';
         const unread = key === 'articles' && activity.unreadArticles === true;
-        item.textContent = `${label} ${count}`;
-        item.title = `${label} ${count}개${unread ? ' · 확인하지 않은 내용이 있습니다.' : ''}`;
+        item.textContent = generating ? label : `${label} ${count}`;
+        if (generating) {
+            const spinner = document.createElement('span');
+            spinner.className = 'log-writing-spinner codicon codicon-loading codicon-modifier-spin';
+            spinner.setAttribute('aria-hidden', 'true');
+            item.setAttribute('role', 'img');
+            item.append(spinner);
+        }
+        item.title = `${label} ${generating ? '생성 중' : count + '개'}${unread ? ' · 확인하지 않은 내용이 있습니다.' : ''}`;
         item.setAttribute('aria-label', item.title);
         if (unread) {
             const dot = document.createElement('span'); dot.className = 'log-unread'; dot.setAttribute('aria-hidden', 'true'); item.append(dot);

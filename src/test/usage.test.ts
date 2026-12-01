@@ -160,20 +160,22 @@ test('paid model selection checks current backend availability even when free cr
     const { connection } = harness();
     let calls = 0;
     for (const creditBalance of [100, 0, -5, 0.025]) {
-        globalThis.fetch = async () => {
+        globalThis.fetch = async (_url, init) => {
+            assert.ok(new Headers(init?.headers).get('X-PSB-Writing-Models')?.split(',').includes('astra6.2'));
             calls++;
             return response({ ...sample, creditBalance, models: [
                 { id: 'opus5.5', paidOnly: true, available: creditBalance > 0, nextFunding: creditBalance > 0 ? 'credit' : null },
                 { id: 'astra', paidOnly: true, available: creditBalance > 0, nextFunding: creditBalance > 0 ? 'credit' : null },
+                { id: 'astra6.2', paidOnly: true, available: creditBalance > 0, nextFunding: creditBalance > 0 ? 'credit' : null },
             ] });
         };
-        for (const id of ['opus5.5', 'astra'] as const) {
+        for (const id of ['opus5.5', 'astra', 'astra6.2'] as const) {
             const result = await connection.checkWritingModel(id);
             assert.equal(result.allowed, creditBalance > 0);
             if (!result.allowed) assert.equal(result.message, '유료 크레딧이 없어 이전 모델을 유지했습니다.');
         }
     }
-    assert.equal(calls, 8);
+    assert.equal(calls, 12);
     // The displayed balance rounds down; availability still comes from the server.
     assert.match((await connection.usage())!.paidLabel!, /유료 크레딧: 0$/);
 }));

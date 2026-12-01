@@ -31,7 +31,7 @@ import { ConnectionEnvironment } from '../writing/ConnectionSettings';
 import {
     WritingDraft, WritingJob,
     mergeResult,
-    newDraft,
+    newDraft, writingHistory,
     sourceFor,
     writingSourceFor,
     preparationSource, memoTailStart, memoSnapshotIndex, appendMemoResult,
@@ -304,7 +304,7 @@ export class BlogPostManager {
         }
         if (!draft?.plan) return '글쓰기에서 메모를 생성할 수 있어요.';
         if (draft.candidate?.plan) return '글쓰기에서 새 메모를 확인할 수 있어요.';
-        const history = await storageManager.getFileHistory(filePath);
+        const history = await storageManager.peekFileHistory(filePath);
         const saved = draft.history.snapshots.at(-1), latest = history?.snapshots.at(-1);
         if (history && latest && latest.hash !== saved?.hash) {
             if (memoTailStart(draft, history) === undefined) return '기존 메모가 저장돼 있어요. 최근 기록은 메모 다시 생성으로 정리할 수 있어요.';
@@ -362,7 +362,7 @@ export class BlogPostManager {
 
     private static async prepareAutomaticMemo(filePath: string, review: boolean) {
         if (!this.autoMemos || !await this.connection.account()) return;
-        const history = await storageManager.getFileHistory(filePath);
+        const history = await storageManager.peekFileHistory(filePath);
         if (!history?.snapshots.length) return;
         const saved = await this.store.read(filePath);
         if (!saved?.pending) {
@@ -385,9 +385,13 @@ export class BlogPostManager {
                     if (!view.error) this.run(view);
                     return;
                 }
-                const due = this.automaticMemoDue(history, review, view.draft);
-                if (due === undefined || due > Date.now()) { retryAt = due && { cooldown: due }; return; }
-                await this.start(view, 'prepare_blog', undefined, true, history);
+                const reviewed = await storageManager.getFileHistory(filePath, latest => {
+                    const due = this.automaticMemoDue(latest, review, view.draft);
+                    if (due !== undefined && due <= Date.now()) return true;
+                    retryAt = due && { cooldown: due };
+                    return false;
+                });
+                if (reviewed) await this.start(view, 'prepare_blog', undefined, true, reviewed);
             });
             // Job completion itself uses the draft queue. Await it outside the lock.
             await view.task;
@@ -1189,7 +1193,7 @@ export class BlogPostManager {
         let history = draft.history;
         if (kind === 'prepare_blog') {
             const recorded = reviewedHistory ?? await storageManager.getFileHistory(draft.filePath);
-            if (recorded?.snapshots.length) history = recorded;
+            if (recorded?.snapshots.length) history = writingHistory(recorded);
             else if (draft.fromSavedFile) history = await readSavedFileHistory(draft.filePath, history.language);
         }
         const plan = kind === 'write_blog' ? articleRequestPlan(draft) : undefined;
@@ -1230,6 +1234,7 @@ export class BlogPostManager {
         view.memoRetryAt = undefined;
         draft.pending = {
             target,
+            generating: true,
             request: {
                 kind,
                 // The server always prepares memos with its own model; the choice applies to the article only.
@@ -1264,6 +1269,19 @@ export class BlogPostManager {
         view.partial = undefined;
         view.watcher = new AbortController();
         const controller = view.watcher, signal = controller.signal;
+        // Other windows read the draft without opening an SSE connection. A failed
+        // request remains pending for retry, but should stop spinning in their lists.
+        const setGenerating = async (generating: boolean) => {
+            if (view.watcher !== controller || !view.editable || !view.draft.pending || !!view.draft.pending.generating === generating) return;
+            await this.enqueue(view, async () => {
+                const current = view.draft.pending;
+                if (this.closing || view.watcher !== controller || !view.editable ||
+                    current?.request.requestId !== pending.request.requestId || !!current.generating === generating) return;
+                current.generating = generating;
+                await this.store.save(view.draft);
+                this.render(view);
+            });
+        };
         const finishCancellation = () => this.enqueue(view, async () => {
             signal.throwIfAborted();
             const current = view.draft.pending;
@@ -1276,6 +1294,8 @@ export class BlogPostManager {
         });
         view.task = Promise.resolve().then(async () => {
             try {
+                await setGenerating(true);
+                signal.throwIfAborted();
                 if (pending.apiUrl || !isServerTarget(pending.target)) {
                     if (!view.editable) return;
                     if (pending.cancelRequested) {
@@ -1396,6 +1416,7 @@ export class BlogPostManager {
                 } else if (!signal.aborted) this.notifyError(view, error instanceof Error ? error.message : String(error), 'retry');
             } finally {
                 if (!this.closing) void this.connection.refreshUsage(true);
+                await setGenerating(false).catch(error => Logger.warn('글 생성 상태를 저장하지 못했습니다.', error));
                 if (view.watcher === controller) {
                     view.task = undefined;
                     if (signal.aborted && backendRequests.enabled && (view.editable || view.panel)) this.run(view);

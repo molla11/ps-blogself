@@ -6,13 +6,18 @@ export interface SnapshotDiff {
 
 export type SnapshotTrigger = 'save' | 'autosave' | 'idle' | 'deadline' | 'blur' | 'switch' | 'close' | 'review' | 'run' | 'debug' | 'task';
 export type Checkpoint = 'save' | 'run' | 'debug' | 'task';
-export interface Snapshot {
+export interface EditVersion {
     trigger?: SnapshotTrigger;
     checkpoints?: Checkpoint[];
     timestamp: number;
     content?: string;
     diff?: SnapshotDiff;
+}
+
+export interface Snapshot extends EditVersion {
     hash: string;
+    /** Chronological captures inside this stage. Each diff steps back from the next capture. */
+    earlierEdits?: EditVersion[];
 }
 
 export interface RequestLog {

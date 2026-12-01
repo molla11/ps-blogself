@@ -1,12 +1,17 @@
 import { createHash } from 'crypto';
 import { atomicWrite, observeFile, readJson, withFileLock } from '../storage/SharedFiles';
+import { SessionOwner, WindowSession } from '../storage/WindowSession';
 import { articleVersionKey, WritingDraft, WritingPlan } from './model';
 
 export interface ViewedWriting { notes: string[]; articles: string[] }
 export interface WritingActivitySummary {
     notes: number; articles: number; unreadArticles: boolean;
+    generating?: keyof ViewedWriting;
 }
-export interface WritingActivityContent extends ViewedWriting { newArticles: string[]; visible: ViewedWriting }
+export interface WritingActivityContent extends ViewedWriting {
+    newArticles: string[]; visible: ViewedWriting;
+    generating?: { kind: keyof ViewedWriting; owner: SessionOwner };
+}
 const empty = (): ViewedWriting => ({ notes: [], articles: [] });
 const normalize = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map(line => line.trimEnd()).join('\n').trimEnd();
 function noteKeys(plan?: WritingPlan): string[] {
@@ -23,12 +28,16 @@ export function writingActivityContent(draft?: WritingDraft): WritingActivityCon
         ? [articleVersionKey({ title: value.title || '', markdown: value.markdown })] : [];
     const visible = { notes: noteKeys(draft.plan), articles: article(draft) };
     const articles = [...new Set([...visible.articles, ...draft.articleVersions.flatMap(article), ...article(draft.candidate || {})])];
-    return {
+    const content: WritingActivityContent = {
         notes: [...new Set([...visible.notes, ...noteKeys(draft.candidate?.plan)])],
         articles,
         newArticles: articles.filter(key => draft.newArticleKeys?.includes(key)),
         visible,
     };
+    if (draft.editor && draft.pending?.generating && !draft.pending.cancelRequested) {
+        content.generating = { kind: draft.pending.request.kind === 'prepare_blog' ? 'notes' : 'articles', owner: draft.editor.owner };
+    }
+    return content;
 }
 
 /** Call only when a generation completes, before saving the resulting draft.
@@ -91,8 +100,10 @@ export class WritingActivityStore {
     async summary(filePath: string): Promise<WritingActivitySummary> {
         const [content] = await Promise.all([this.content(filePath), this.ready]);
         const seen = this.receipts[filePath] || empty();
-        return { notes: content.notes.length, articles: content.articles.length,
+        const summary: WritingActivitySummary = { notes: content.notes.length, articles: content.articles.length,
             unreadArticles: content.newArticles.some(key => !seen.articles.includes(key)) };
+        if (content.generating && await WindowSession.alive(content.generating.owner)) summary.generating = content.generating.kind;
+        return summary;
     }
     async markViewed(filePath: string, viewed: ViewedWriting): Promise<void> {
         if (!viewed.articles.length) return;

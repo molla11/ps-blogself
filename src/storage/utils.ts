@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { SnapshotDiff } from '../types';
+import { EditVersion, SnapshotDiff } from '../types';
 
 export function getHash(content: string): string {
     return crypto.createHash('sha256').update(content).digest('hex');
@@ -32,12 +32,22 @@ export function changedSpan(oldText: string, newText: string): SnapshotDiff {
     return { start, end: endOld, newText: newText.slice(start, endNew) };
 }
 
-/** Full versions and patches use the same change boundaries as edit grouping. */
-export function compactDiff(edit: SnapshotDiff): SnapshotDiff | null {
-    if (edit.newText.length > 500 || Buffer.byteLength(edit.newText, 'utf-8') > 500) return null;
-    return edit.newText.split('\n').length <= 5 ? edit : null;
+export function computeDiff(oldText: string, newText: string, edit = changedSpan(oldText, newText)): SnapshotDiff | null {
+    const patchBytes = Buffer.byteLength(JSON.stringify({ diff: edit }));
+    const fullBytes = Buffer.byteLength(JSON.stringify({ content: newText }));
+    return patchBytes < fullBytes ? edit : null;
 }
 
-export function computeDiff(oldText: string, newText: string): SnapshotDiff | null {
-    return compactDiff(changedSpan(oldText, newText));
+export function restoreEarlierEdit(content: string, edits: EditVersion[], index: number): string | null {
+    if (!Number.isInteger(index) || index < 0 || index >= edits.length) return null;
+    let from = index;
+    while (from < edits.length - 1 && edits[from].content === undefined) from++;
+    for (let i = from; i >= index; i--) {
+        const edit = edits[i];
+        if (edit.content !== undefined) content = edit.content;
+        else if (edit.diff && edit.diff.start >= 0 && edit.diff.end >= edit.diff.start && edit.diff.end <= content.length) {
+            content = content.slice(0, edit.diff.start) + edit.diff.newText + content.slice(edit.diff.end);
+        } else return null;
+    }
+    return content;
 }

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { FileHistory } from '../types';
-import { computeDiff } from '../storage/utils';
+import { changedSpan, computeDiff } from '../storage/utils';
 import { articleRequestPlan } from '../writing/MemoOrigins';
 import { DraftStore } from '../writing/DraftStore';
 import { documentFromMarkdown } from '../writing/ArticleDocument';
@@ -245,7 +245,7 @@ test('small and multilingual character edits round-trip, including deletions and
         ['erase this', ''],
         ['a'.repeat(200), 'a'.repeat(200) + 'b'.repeat(101)],
     ]) {
-        const patch = computeDiff(before, after);
+        const patch = changedSpan(before, after);
         assert.ok(patch);
         assert.equal(before.slice(0, patch.start) + patch.newText + before.slice(patch.end), after);
     }

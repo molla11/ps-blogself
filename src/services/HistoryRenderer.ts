@@ -87,12 +87,16 @@ export class HistoryRenderer {
         chunks.push(chunk);
         const stats = index === 0 ? `<span class="stat-added">+${addedLines}(${addedChars})</span>`
             : `${addedLines ? `<span class="stat-added">+ ${addedLines}(${addedChars})</span>` : ''}${removedLines ? `<span class="stat-removed">- ${removedLines}(${removedChars})</span>` : ''}`;
-        const date = new Date(history.snapshots[index].timestamp);
+        const snapshot = history.snapshots[index];
+        const date = new Date(snapshot.timestamp);
+        const earlier = snapshot.earlierEdits;
+        const editList = earlier?.length ? `<details class="earlier-edits"><summary>${current === previous ? '원래 코드로 돌아온 편집' : '중간 편집'} ${earlier.length}개</summary><ol>${earlier.map((edit, i) =>
+            `<li><button class="view-code-btn" data-index="${index}" data-edit="${i}">${escapeHtml(new Date(edit.timestamp).toLocaleTimeString())} 코드 보기</button></li>`).join('')}</ol></details>` : '';
         const html = `<div class="history-entry" data-snapshot-index="${index}">
             <div class="entry-header"><span class="entry-title"><span>v${index + 1}</span>${stats}<time class="stat-date" datetime="${date.toISOString()}">${escapeHtml(date.toLocaleString())}</time></span>
             <div class="entry-actions">${index < history.snapshots.length - 1 ? `<button class="delete-btn" data-index="${index}">로그 삭제</button>` : ''}
             <button class="view-code-btn" data-index="${index}">이 시점의 코드 보기</button></div></div>
-            <div class="diff-container"><table class="diff-table"><tbody></tbody></table></div></div>`;
+            <div class="diff-container"><table class="diff-table"><tbody></tbody></table></div>${editList}</div>`;
         return { html, chunks };
     }
 }

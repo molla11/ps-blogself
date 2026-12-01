@@ -71,6 +71,23 @@ test('large entries append row batches, pause while hidden and resume without re
     await expect(page.locator('#history-progress')).toHaveText('1개 기록을 모두 불러왔습니다.');
 });
 
+test('a reverted range expands in place and intermediate code opens by its original stage and edit', async ({ page }) => {
+    const first = entry(0, 2).html.replace('<table>', '<button class="view-code-btn" data-index="2" data-edit="0">중간 코드 보기</button><table>');
+    await openWebview(page, 'history', { total: 3, firstEntry: first, reverts: [[1, 2]] });
+    const group = page.locator('.reverted-edits');
+    await expect(group.locator('summary')).toHaveText('v2–v3 · v1 코드로 돌아온 편집');
+    for (const [offset, index] of [2, 1, 0].entries()) {
+        await expect.poll(async () => (await requests(page)).length).toBe(offset + 1);
+        await send(page, entry(offset, index));
+    }
+    await expect(group.locator('.history-entry')).toHaveCount(2);
+    await expect(group.getByText('중간 코드 보기')).toBeHidden();
+    await expect(page.locator('[data-snapshot-index="0"]')).toBeVisible();
+    await group.locator('summary').click();
+    await group.getByText('중간 코드 보기').click();
+    expect(await page.evaluate(() => (window as any).__messages.at(-1))).toEqual({ type: 'viewSnapshot', index: 2, edit: 0, loadId: 'test-load' });
+});
+
 test('failed loading keeps existing entries and offers a reload', async ({ page }) => {
     await openWebview(page, 'history', { total: 2 });
     await expect.poll(async () => (await requests(page)).length).toBe(1);

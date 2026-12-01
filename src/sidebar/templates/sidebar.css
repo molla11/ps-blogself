@@ -447,6 +447,13 @@ button.action-btn {
     font-variant-numeric: tabular-nums;
 }
 .log-writing-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.log-writing-count .log-writing-spinner {
+    width: 1em; height: 1em; flex: none; font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .log-writing-count .log-writing-spinner { animation: none; }
+}
+.vscode-reduce-motion .log-writing-count .log-writing-spinner { animation: none; }
 .log-unread { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: var(--vscode-notificationsInfoIcon-foreground, #3794ff); }
 
 .log-name {
@@ -684,11 +691,9 @@ label.config-box .switch { flex-shrink: 0; }
     min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     flex: 1 1 0; padding: 2px 2px 0;
 }
-#main-view.writing .config-section,
-#main-view.writing:not(.library-open) .sidebar-actions { display: none; }
+#main-view.writing .config-section { display: none; }
 #main-view.history .config-section { flex: 1; min-height: 0; overflow-y: auto; }
 #main-view.context-library #file-library { box-sizing: border-box; flex: 0 1 calc(100vh / 3 - 32px); border-top: 0; }
-#main-view.context-library:not(.library-open) #file-library { display: none; }
 #main-view.context-library .logs-title > span { display: none; }
 #library-toggle {
     flex: none; margin-top: 8px; padding: 6px 2px; height: 32px;

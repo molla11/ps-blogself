@@ -5,7 +5,7 @@ import { ConnectionEnvironment, resolveConnectionSettings, serviceUrl, loginUrl 
 import { AccountUsage, accountUsage, UsageView, usageView } from './Usage';
 import { NoticeFeed } from './NoticeFeed';
 import { LOGIN_BRIDGE_URL, startLoginBridge } from './LoginBridge';
-import { WritingModel } from './WritingModels';
+import { WRITING_MODELS, WritingModel } from './WritingModels';
 
 export interface Account {
     id: string; email: string;
@@ -112,7 +112,7 @@ export class ServiceConnection {
         try {
             response = await backendRequests.fetch(serviceUrl(base) + route, {
                 method, redirect: 'error', signal: AbortSignal.timeout(20000),
-                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+                headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token, 'X-PSB-Writing-Models': WRITING_MODELS.join(',') } : {}) },
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
         } catch { throw new ServiceError('글쓰기 서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.', 0); }

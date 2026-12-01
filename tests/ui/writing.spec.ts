@@ -480,6 +480,10 @@ test('article tools in the sidebar use the live draft and the selected version',
     await toggle.click();
     await refreshSidebar();
     await expect(library).toBeHidden();
+    const footer = sidebar.getByRole('contentinfo', { name: '사용량 및 글쓰기' });
+    await expect(footer.locator('#generate-blog-btn')).toBeVisible();
+    await footer.locator('#connect-server-btn').click();
+    expect((await messages(sidebar)).at(-1)).toMatchObject({ type: 'connectServer' });
     await toggle.click();
     await deliver(sidebar, { type: 'sidebarWriter', historyFile: base.filePath });
     await expect(library).toBeVisible();

@@ -7,7 +7,7 @@ import { ArticleSync } from '../writing/ArticleSync';
 import { documentFromMarkdown } from '../writing/ArticleDocument';
 import { backendRequests } from '../writing/BackendRequests';
 import { DraftStore } from '../writing/DraftStore';
-import { newDraft, articleVersionKey, mergeResult, WritingDraft } from '../writing/model';
+import { newDraft, articleVersionKey, mergeResult, sourceFor, WritingDraft } from '../writing/model';
 import { registerGeneratedArticles, writingActivityContent, WritingActivityStore } from '../writing/WritingActivity';
 
 const history = { id: 'test', filePath: '/work/solve.py', language: 'py', startedAt: 1, lastModified: 2,
@@ -93,11 +93,30 @@ test('another window sees saved content and read receipts without creating a dra
     };
     await until(async () => (await activity.summary(history.filePath)).notes === 1);
     assert.equal((await activity.summary(history.filePath)).unreadArticles, false);
+    const request = { requestId: 'memo', source: sourceFor(history), instructions: '' };
+    value.pending = { request: { ...request, kind: 'prepare_blog' }, baseRevision: value.revision, generating: true };
+    await store.save(value);
+    await until(async () => (await activity.summary(history.filePath)).generating === 'notes');
+    value.pending.generating = false; // A failed request is retained for retry.
+    await store.save(value);
+    await until(async () => !(await activity.summary(history.filePath)).generating);
+    value.pending = { request: { ...request, kind: 'write_blog', requestId: 'article' }, baseRevision: value.revision, generating: true };
+    await store.save(value);
+    await until(async () => (await activity.summary(history.filePath)).generating === 'articles');
+    value.pending.cancelRequested = true;
+    await store.save(value);
+    await until(async () => !(await activity.summary(history.filePath)).generating);
+    delete value.pending;
     generate(value, '새 글', '새 본문');
     await store.save(value);
     await until(async () => (await activity.summary(history.filePath)).unreadArticles);
     await other.markViewed(history.filePath, writingActivityContent(value));
     await until(async () => !(await activity.summary(history.filePath)).unreadArticles);
+    value.pending = { request: { ...request, kind: 'prepare_blog' }, baseRevision: value.revision, generating: true };
+    await store.save(value);
+    await until(async () => (await activity.summary(history.filePath)).generating === 'notes');
+    await store.session.close();
+    assert.equal((await activity.summary(history.filePath)).generating, undefined);
 }));
 
 test('legacy content, edits, restored versions and repeated generated content do not become new-article notifications', () => {

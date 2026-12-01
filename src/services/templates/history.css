@@ -122,3 +122,11 @@ h2 {
 .delete-btn:hover {
     background-color: var(--vscode-button-secondaryHoverBackground);
 }
+
+.reverted-edits { margin-bottom: 20px; }
+.earlier-edits { margin: 8px 12px; }
+.reverted-edits > summary, .earlier-edits > summary {
+    cursor: pointer;
+    padding: 6px 0;
+}
+.earlier-edits li { margin: 4px 0; }

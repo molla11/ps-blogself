@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { FileHistory, Snapshot, SnapshotTrigger, RequestLog, SessionIndexItem, SnapshotDiff } from '../types';
-import { getHash, generateUUID, changedSpan, compactDiff, computeDiff } from './utils';
+import { getHash, generateUUID, changedSpan, computeDiff } from './utils';
 import { Logger } from '../services/logger';
 import { atomicWrite, observeFile, withFileLock } from './SharedFiles';
 import { nextEditBatch, endsEditBatch, sameBurst } from './EditBatch';
@@ -254,33 +254,29 @@ export class StorageManager {
             const before = last ? this._getLastSnapshotContent(history) : baseline ?? null;
             const edit = before !== null ? changedSpan(before, content) : null;
             const batch = capture.undo ? undefined : nextEditBatch(history, last, before, content, edit, capture.editSession, trigger, timestamp);
-            // Ctrl+Z can discard the exact unreviewed addition. The saved hash verifies
-            // the editor's Undo without retaining a copy of the intermediate text.
+            // Keep an exact undo of a recent insertion in the same expandable stage.
             const undidInsertion = capture.undo && !endsEditBatch(trigger) && history.openEdit?.beforeInsertHash === contentHash
                 && sameBurst(history, last, capture.editSession, timestamp);
             const amend = (!!batch && batch.count > 1) || !!undidInsertion;
             const index = history.snapshots.length - Number(amend);
-            const parent = history.snapshots[index - 1];
-            if (amend && parent?.hash === contentHash) {
-                // The burst returned to the version already on disk.
-                history.snapshots.pop();
-                if (checkpoint && !parent.checkpoints?.includes(checkpoint)) (parent.checkpoints ??= []).push(checkpoint);
-                delete history.openEdit;
-            } else {
-                let patch = edit && compactDiff(edit);
-                if (index % 128 === 0) patch = null;
-                else if (amend) {
-                    const base = this.reconstructFileContent(history, index - 1);
-                    if (base === null) throw new Error('수정 기록의 기준 코드를 복원하지 못했습니다.');
-                    patch = computeDiff(base, content);
-                }
-                const snapshot: Snapshot = { timestamp, hash: contentHash, trigger, ...(patch ? { diff: patch } : { content }) };
-                // A manual save within the burst still counts as a save checkpoint for memo preparation.
-                if (checkpoint) snapshot.checkpoints = [checkpoint];
-                else if (amend && last?.checkpoints?.includes('save')) snapshot.checkpoints = ['save'];
-                history.snapshots[index] = snapshot;
-                history.openEdit = batch && !undidInsertion ? { ...batch, index, hash: contentHash } : undefined;
+            let patch: SnapshotDiff | null = null;
+            if (index % 128 !== 0) {
+                const base = amend ? this.reconstructFileContent(history, index - 1) : before;
+                if (base === null) throw new Error('수정 기록의 기준 코드를 복원하지 못했습니다.');
+                patch = computeDiff(base, content, amend ? undefined : edit!);
             }
+            const snapshot: Snapshot = { timestamp, hash: contentHash, trigger, ...(patch ? { diff: patch } : { content }) };
+            if (checkpoint) snapshot.checkpoints = [checkpoint];
+            else if (amend && last?.checkpoints?.includes('save')) snapshot.checkpoints = ['save'];
+            if (amend && last && before !== null) {
+                const earlier = last.earlierEdits ?? [];
+                const reverse = (earlier.length + 1) % 128 === 0 ? null : computeDiff(content, before);
+                earlier.push({ timestamp: last.timestamp, trigger: last.trigger, checkpoints: last.checkpoints,
+                    ...(reverse ? { diff: reverse } : { content: before }) });
+                snapshot.earlierEdits = earlier;
+            }
+            history.snapshots[index] = snapshot;
+            history.openEdit = batch && !undidInsertion ? { ...batch, index, hash: contentHash } : undefined;
             history.lastModified = timestamp;
 
             // An interrupted history/index pair is repaired when opening the full list.
@@ -493,22 +489,30 @@ export class StorageManager {
             : `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
-    public async getFileHistory(absolutePath: string): Promise<FileHistory | null> {
-        await this._saveQueue;
+    private async readHistory(absolutePath: string): Promise<FileHistory | null> {
         if (!this._historyDir) return null;
         const file = vscode.Uri.joinPath(this._historyDir, getHash(absolutePath) + '.json').fsPath;
-        const read = async (): Promise<FileHistory | null> => {
-            try { return JSON.parse(await fs.readFile(file, 'utf-8')); }
-            catch { return null; }
-        };
-        const current = await read();
-        if (!current?.openEdit) return current;
+        try { return JSON.parse(await fs.readFile(file, 'utf-8')); }
+        catch { return null; }
+    }
+
+    public async peekFileHistory(absolutePath: string) {
+        await this._saveQueue;
+        return this.readHistory(absolutePath);
+    }
+
+    public async getFileHistory(absolutePath: string, accept = (_history: FileHistory) => true): Promise<FileHistory | null> {
+        const current = await this.peekFileHistory(absolutePath);
+        if (!current || !accept(current)) return null;
+        if (!current.openEdit) return current;
         // Once a reader keeps an index, any later saves (including in another window)
         // must append. Re-read while holding the same lock as the recorder.
         return withFileLock(this._indexFileUri!.fsPath, async () => {
-            const latest = await read();
-            if (latest?.openEdit) {
+            const latest = await this.readHistory(absolutePath);
+            if (!latest || !accept(latest)) return null;
+            if (latest.openEdit) {
                 delete latest.openEdit;
+                const file = vscode.Uri.joinPath(this._historyDir!, getHash(absolutePath) + '.json').fsPath;
                 await atomicWrite(file, latest);
             }
             return latest;
@@ -613,45 +617,21 @@ export class StorageManager {
         prevContent: string,
         currentContent: string,
     ) {
-        if (prevContent === currentContent) {
-            // The content is identical to previous one. This snapshot is redundant.
-            // UNLESS it is the last snapshot. We must preserve the last snapshot state.
-            if (index === history.snapshots.length - 1) {
-                // It's the last one. We cannot delete it.
-                // But since it's identical, it effectively has an empty diff or no change.
-                const newDiff = computeDiff(prevContent, currentContent);
-                if (newDiff) {
-                    history.snapshots[index].diff = newDiff;
-                    delete history.snapshots[index].content;
-                } else {
-                    history.snapshots[index].content = currentContent;
-                    delete history.snapshots[index].diff;
-                }
-            } else {
-                // It's a middle one and it's redundant. Delete it!
-                history.snapshots.splice(index, 1);
+        const snapshot = history.snapshots[index];
+        if (prevContent === currentContent && !snapshot.earlierEdits?.length && index < history.snapshots.length - 1) {
+            history.snapshots.splice(index, 1);
+            const following = this.reconstructFileContent(history, index);
+            if (following !== null) this._updateAndCleanup(history, index, prevContent, following);
+            return;
+        }
 
-                // Now at 'index' we have the NEXT one (was S_{i+2}).
-                // We need to cleanup that one too against prevContent (which is still effective base).
-                if (index < history.snapshots.length) {
-                    const nextNodeContent = this.reconstructFileContent(history, index);
-                    if (nextNodeContent !== null) {
-                        this._updateAndCleanup(history, index, prevContent, nextNodeContent);
-                    }
-                }
-            }
+        const patch = index % 128 === 0 ? null : computeDiff(prevContent, currentContent);
+        if (patch) {
+            snapshot.diff = patch;
+            delete snapshot.content;
         } else {
-            // Not identical. Calculate diff and update.
-            const targetSnapshot = history.snapshots[index];
-            const newDiff = computeDiff(prevContent, currentContent);
-
-            if (newDiff) {
-                targetSnapshot.diff = newDiff;
-                delete targetSnapshot.content;
-            } else {
-                targetSnapshot.content = currentContent;
-                delete targetSnapshot.diff;
-            }
+            snapshot.content = currentContent;
+            delete snapshot.diff;
         }
     }
 }

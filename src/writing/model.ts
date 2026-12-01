@@ -121,6 +121,8 @@ export interface WritingDraft extends WritingPreferences {
         apiUrl?: string;
         target?: import('./JobRouter').JobTarget;
         jobId?: string;
+        /** True while the owning window is processing this request, including queue time. */
+        generating?: boolean;
         baseRevision: number;
         history?: FileHistory;
         cancelRequested?: boolean;
@@ -300,7 +302,14 @@ function buildSource(
     };
 }
 
-export function newDraft(history: FileHistory): WritingDraft {
+/** Drafts reference stage endpoints. Keep the recorder's intermediate buffers local to the history. */
+export function writingHistory(history: FileHistory): FileHistory {
+    const { openEdit: _open, ...rest } = history;
+    return { ...rest, snapshots: history.snapshots.map(({ earlierEdits: _edits, ...snapshot }) => snapshot) };
+}
+
+export function newDraft(recorded: FileHistory): WritingDraft {
+    const history = writingHistory(recorded);
     return {
         schemaVersion: 1,
         publicationId: randomUUID(),

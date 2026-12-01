@@ -1,9 +1,29 @@
-import { FileHistory, SnapshotDiff } from '../types';
+import { FileHistory, Snapshot, SnapshotDiff } from '../types';
 import { HistoryRenderer } from './HistoryRenderer';
 
 const yieldToHost = () => new Promise<void>(resolve => setImmediate(resolve));
 
 interface HistoryPair { index: number; current: string; previous: string }
+
+/** Inclusive ranges of edits which returned to a prior version within 30 seconds of leaving it. */
+export function shortReverts(snapshots: Snapshot[]) {
+    const ranges: [number, number][] = [];
+    const seen = new Map<string, number>();
+    for (const [index, snapshot] of snapshots.entries()) {
+        if (snapshot.checkpoints?.some(kind => kind !== 'save') ||
+            (index && snapshot.timestamp < snapshots[index - 1].timestamp)) seen.clear();
+        const base = seen.get(snapshot.hash);
+        if (base !== undefined && index > base + 1) {
+            const first = snapshots[base + 1];
+            if (snapshot.timestamp - (first.earlierEdits?.[0]?.timestamp ?? first.timestamp) <= 30_000) {
+                ranges.push([base + 1, index]);
+                seen.clear();
+            }
+        }
+        seen.set(snapshot.hash, index);
+    }
+    return ranges;
+}
 
 /** Reconstruct only as far back as the next full snapshot needed by the reader. */
 export async function* reverseHistory(history: FileHistory, cancelled = () => false): AsyncGenerator<HistoryPair, void> {

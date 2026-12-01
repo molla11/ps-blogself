@@ -3,6 +3,38 @@ import { openWebview } from './webview';
 const post = (page: Page, data: unknown) => page.evaluate(data => window.dispatchEvent(new MessageEvent('message', { data })), data);
 const note = 'a'.repeat(64), article = 'b'.repeat(64), older = 'c'.repeat(64);
 
+test('file rows replace only the generating count, including the first memo or article', async ({ page }) => {
+    await openWebview(page, true);
+    const file = { fileName: 'solve.cpp', filePath: '/work/solve.cpp', language: 'cpp', lastModified: 1 };
+    const other = { ...file, fileName: 'other.cpp', filePath: '/work/other.cpp' };
+    await post(page, { type: 'updateState', root: '', languages: ['cpp'], recentLogs: [file, other] });
+    const update = (revision: number, notes: number, articles: number, generating?: string) => post(page, {
+        type: 'writingActivity', filePath: file.filePath, writingActivityRevision: revision,
+        writingActivity: { notes, articles, generating, unreadArticles: articles > 0 },
+    });
+    const recent = page.locator('#logs-container .log-item').filter({ hasText: 'solve.cpp' });
+    await update(1, 0, 0, 'notes');
+    await expect(recent.getByRole('img', { name: '메모 생성 중' })).toHaveText('메모');
+    await expect(recent.locator('.log-writing-spinner')).toBeVisible();
+    await expect(page.locator('#logs-container .log-item').filter({ hasText: 'other.cpp' }).locator('.log-writing')).toBeHidden();
+    await update(2, 1, 0, 'articles');
+    await post(page, { type: 'showFullLogs', logs: [file, other] });
+    const full = page.locator('#full-logs-container .log-item').filter({ hasText: 'solve.cpp' });
+    await expect(full.locator('.log-writing-count')).toHaveText(['메모 1', '글']);
+    await expect(full.getByRole('img', { name: '글 생성 중' })).toBeVisible();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(full.locator('.log-writing-spinner')).toHaveCSS('animation-name', 'none');
+    await update(3, 1, 2, 'notes');
+    await expect(full.locator('.log-writing-count')).toHaveText(['메모', '글 2']);
+    await expect(full.locator('.log-unread')).toBeVisible();
+    await update(4, 1, 2);
+    await update(2, 1, 0, 'articles');
+    for (const row of [recent, full]) {
+        await expect(row.locator('.log-writing-count')).toHaveText(['메모 1', '글 2']);
+        await expect(row.locator('.log-writing-spinner')).toHaveCount(0);
+    }
+});
+
 test('file rows show only positive counts, unread markers and live updates without disturbing the menu', async ({ page }) => {
     await page.setViewportSize({ width: 280, height: 700 });
     await openWebview(page, true);

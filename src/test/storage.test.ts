@@ -2,7 +2,7 @@ import { describe as suite, test, type TestContext } from 'node:test';
 import type { FileHistory, SnapshotTrigger } from '../types';
 import * as assert from 'assert';
 import { nextEditBatch } from '../storage/EditBatch';
-import { changedSpan, computeDiff, getHash } from '../storage/utils';
+import { changedSpan, computeDiff, getHash, restoreEarlierEdit } from '../storage/utils';
 
 suite('Storage Logic Suite', () => {
     test('computeDiff - small change in middle (long file)', () => {
@@ -22,16 +22,12 @@ suite('Storage Logic Suite', () => {
         assert.strictEqual(reconstructed, newText);
     });
 
-    test('computeDiff - small file retains a compact patch', () => {
+    test('a short file costs less than patch metadata', () => {
         const oldText = 'Hello World! This is a test.';
         const newText = 'Hello Universe! This is a test.';
 
         const diff = computeDiff(oldText, newText);
-        assert.ok(diff, 'Small edits use a patch');
-        assert.strictEqual(
-            oldText.slice(0, diff.start) + diff.newText + oldText.slice(diff.end),
-            newText,
-        );
+        assert.strictEqual(diff, null);
     });
 
     test('computeDiff - one-character edit in a short file', () => {
@@ -46,12 +42,13 @@ suite('Storage Logic Suite', () => {
         );
     });
 
-    test('computeDiff - changes above the byte limit use full snapshots', () => {
+    test('a large multiline patch is kept when its serialized bytes are smaller', () => {
         const oldText = 'A'.repeat(300);
-        const newText = 'A'.repeat(300) + 'B'.repeat(501); // Change > 500 bytes
+        const suffix = '한글\n'.repeat(190);
+        const newText = oldText + suffix;
 
         const diff = computeDiff(oldText, newText);
-        assert.strictEqual(diff, null, 'Should return null for large changes');
+        assert.deepEqual(diff, { start: 300, end: 300, newText: suffix });
     });
 
     test('computeDiff - large file with small change', () => {
@@ -148,7 +145,7 @@ test('bursts replace the durable tail, preserve deletion boundaries, and respect
     assert.deepEqual(versions(after).slice(sealed.snapshots.length), ['resultCodeHereNext', 'resultCodeHereNextPart', 'resultCodeHereNextPartExtra']);
 });
 
-test('only a verified undo of a recent unsealed insertion cancels an intermediate version', async t => {
+test('a reverted insertion stays recoverable inside its stage, including a return to the parent', async t => {
     const { manager, uri, raw } = await storageFixture(t);
     const doc = { uri: uri('/work/undo.cpp'), languageId: 'cpp' };
     const save = (value: string, undo = false) => manager.saveSnapshot({ ...doc, getText: () => value }, '', 'save', 'same', undo);
@@ -159,10 +156,31 @@ test('only a verified undo of a recent unsealed insertion cancels an intermediat
     await save(''); await save('word'); await save('wordSuffix');
     await save('word', true);
     assert.deepEqual(await versions(), ['', 'word']);
+    const stage = (await raw(doc.uri.fsPath)).snapshots.at(-1)!;
+    assert.equal(restoreEarlierEdit('word', stage.earlierEdits!, 1), 'wordSuffix');
     await save('wordTypo'); await save('word', true);
-    assert.deepEqual(await versions(), ['', 'word']);
+    assert.deepEqual(await versions(), ['', 'word', 'word']);
+    assert.equal(restoreEarlierEdit('word', (await raw(doc.uri.fsPath)).snapshots.at(-1)!.earlierEdits!, 0), 'wordTypo');
     await save('wordWrong'); await save('wor', true);
-    assert.deepEqual(await versions(), ['', 'word', 'wordWrong', 'wor']);
+    assert.deepEqual(await versions(), ['', 'word', 'word', 'wordWrong', 'wor']);
+});
+
+test('status reads leave the loop edits together and a memo reference pins the accepted endpoint', async t => {
+    const { manager, uri } = await storageFixture(t);
+    const file = '/work/27092.cpp';
+    const values = ['for (int i = 0; i < )', 'for (int i = 0; i < N; i++)', 'for (int i = 0; i < gph[u].size(); i++)'];
+    for (const value of values) {
+        await manager.saveSnapshot({ uri: uri(file), languageId: 'cpp', getText: () => value }, '', 'save', 'editor');
+        assert.ok((await manager.peekFileHistory(file)).openEdit);
+        assert.equal(await manager.getFileHistory(file, () => false), null);
+    }
+    const history: FileHistory = await manager.getFileHistory(file, () => true);
+    assert.equal(history.snapshots.length, 1);
+    assert.equal(history.openEdit, undefined);
+    const edits = history.snapshots[0].earlierEdits!;
+    assert.deepEqual(edits.map((_, i) => restoreEarlierEdit(values[2], edits, i)), values.slice(0, 2));
+    await manager.saveSnapshot({ uri: uri(file), languageId: 'cpp', getText: () => values[2] + ' {}' }, '', 'save', 'editor');
+    assert.deepEqual((await manager.peekFileHistory(file)).snapshots[0], history.snapshots[0]);
 });
 
 test('continuous editing groups small corrections by time, with boundaries for pauses, sections and destructive edits', () => {

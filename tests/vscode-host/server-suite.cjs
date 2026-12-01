@@ -254,6 +254,7 @@ exports.run = async () => {
         if (stage === 'first') {
             assert.equal((await requests()).length, 0, 'a burst of saves has no immediate AI request');
             await recorded.click({ button: 'right' });
+            await writingCounts.getByRole('img', { name: '메모 생성 중' }).waitFor();
             await until(async () => (await writingCounts.innerText()).includes('메모 1'), 'file menu prepares memos before entering history');
             assert.equal((await requests()).length, 1, 'related saves are prepared in one background job');
             await openFileHistory(sidebar.frame, recorded);
@@ -289,6 +290,7 @@ exports.run = async () => {
             await controls.locator('#side-model').selectOption('standard');
             await until(async () => (await writer.frame.locator('#writing-model-value').innerText()) === 'standard', 'sidebar model selection reaches the editor');
             await controls.getByRole('button', { name: '글쓰기', exact: true }).click();
+            await writingCounts.getByRole('img', { name: '글 생성 중' }).waitFor();
             const streaming = writer.frame.locator('.prose-editor[contenteditable=false]');
             await streaming.locator('h2', { hasText: '접근' }).waitFor();
             assert.ok((await streaming.innerText()).includes('생성 중인 본문'));

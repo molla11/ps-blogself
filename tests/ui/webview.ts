@@ -24,7 +24,7 @@ export async function openWebview(page: Page, view: boolean | 'settings' | 'welc
     if (!bundles.has(entry)) bundles.set(entry, buildWebview(entry).then((result: any) => result.outputFiles[0].text));
     const js = `<script nonce="${nonce}">${bridge}\n${await bundles.get(entry)}</script>`;
     if (view === 'history') {
-        html = html.replaceAll('{{total}}', String(saved.total ?? 354))
+        html = html.replaceAll('{{total}}', String(saved.total ?? 354)).replace('{{reverts}}', JSON.stringify(saved.reverts ?? []))
             .replace('{{recorded}}', String(saved.recorded ?? true)).replace('{{loadId}}', 'test-load').replace('{{firstEntry}}', () => saved.firstEntry ?? '');
     }
     html = html

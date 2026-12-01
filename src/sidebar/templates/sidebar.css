@@ -447,6 +447,13 @@ button.action-btn {
     font-variant-numeric: tabular-nums;
 }
 .log-writing-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.log-writing-count .log-writing-spinner {
+    width: 1em; height: 1em; flex: none; font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .log-writing-count .log-writing-spinner { animation: none; }
+}
+.vscode-reduce-motion .log-writing-count .log-writing-spinner { animation: none; }
 .log-unread { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: var(--vscode-notificationsInfoIcon-foreground, #3794ff); }
 
 .log-name {

@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import { computeDiff, getHash } from '../storage/utils';
 import { FileHistory } from '../types';
 import { HistoryRenderer } from '../services/HistoryRenderer';
-import { HistoryStream, reverseHistory } from '../services/HistoryStream';
+import { HistoryStream, reverseHistory, shortReverts } from '../services/HistoryStream';
 
 function history(contents: string[]): FileHistory {
     return { id: 'test', filePath: '/work/2527.cpp', language: 'cpp', startedAt: 1, lastModified: 2, requestLogs: [],
@@ -13,6 +13,14 @@ function history(contents: string[]): FileHistory {
         }) };
 }
 const plain = async (code: string) => `<pre><code>${code}</code></pre>`;
+
+test('short returns fold only the excursion, even after a long pause at the base', () => {
+    const { snapshots } = history(['A', 'B', 'C', 'A', 'D', 'A', 'E', 'A']);
+    [0, 7200000, 7200001, 7210000, 7210001, 7260000, 7260001, 7260010].forEach((time, i) => snapshots[i].timestamp = time);
+    snapshots[6].checkpoints = ['run'];
+    assert.deepEqual(shortReverts(snapshots), [[1, 3]]);
+    assert.deepEqual(shortReverts(history(['root = v;', 'root = i;']).snapshots), []);
+});
 
 test('reverse history restores every full/diff version, including deletions, Unicode and empty files', async () => {
     const contents = ['', '가😀\r\nint a;', '가😀\r\nint ab;', 'x'.repeat(700), 'x'.repeat(3), '', '끝'];

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { HistoryStream } from './HistoryStream';
+import { HistoryStream, shortReverts } from './HistoryStream';
+import { restoreEarlierEdit } from '../storage/utils';
 import { fileWatcher } from '../storage/FileWatcher';
 import historyTemplate from './templates/history.html';
 import historyCss from './templates/history.css';
@@ -129,7 +130,7 @@ export class HistoryManager {
                         break;
                     case 'viewSnapshot':
                         current.version ??= historyFingerprint(current.history);
-                        await this._openSnapshot(filePath, message.index, current.version, current.recorded ? undefined : current.history);
+                        await this._openSnapshot(filePath, message.index, current.version, current.recorded ? undefined : current.history, message.edit);
                         break;
                     case 'deleteSnapshot':
                         if (!recordedHistoryReady) break;
@@ -188,7 +189,7 @@ export class HistoryManager {
         } else {
             // For middle logs, we can verify if it's the last one by checking history length,
             // but for simplicity, the generic warning about merging is fine or we can check here.
-            const history = await storageManager.getFileHistory(filePath);
+            const history = await storageManager.peekFileHistory(filePath);
             if (history && index < history.snapshots.length - 1) {
                 confirmMessage =
                     '중간 로그를 삭제하면 더 최근 로그로 수정 사항이 합쳐집니다. 삭제하시겠습니까?';
@@ -206,8 +207,8 @@ export class HistoryManager {
         return true;
     }
 
-    private static async _openSnapshot(filePath: string, index: number, version: string, preview?: FileHistory) {
-        const history = preview ?? await storageManager.getFileHistory(filePath);
+    private static async _openSnapshot(filePath: string, index: number, version: string, preview?: FileHistory, edit?: number) {
+        const history = preview ?? await storageManager.peekFileHistory(filePath);
         if (!history) {
             vscode.window.showErrorMessage('History not found.');
             return;
@@ -215,14 +216,15 @@ export class HistoryManager {
 
         if (historyFingerprint(history) !== version) throw new HistoryConflict();
         let content = storageManager.reconstructFileContent(history, index);
+        const snapshot = history.snapshots[index];
+        if (content !== null && edit !== undefined) content = restoreEarlierEdit(content, snapshot.earlierEdits ?? [], edit);
         if (content === null) {
             vscode.window.showErrorMessage('Failed to reconstruct snapshot content.');
             return;
         }
 
         // Add Header Comment
-        const snapshot = history.snapshots[index];
-        const date = new Date(snapshot.timestamp);
+        const date = new Date(edit === undefined ? snapshot.timestamp : snapshot.earlierEdits![edit].timestamp);
         const dateStr = date.toLocaleString('en-US', {
             day: 'numeric',
             month: 'short',
@@ -261,6 +263,7 @@ export class HistoryManager {
         const nonce = randomBytes(24).toString('base64');
         const values: Record<string, string> = {
             title: htmlText(history.filePath), fileName: htmlText(path.basename(history.filePath)),
+            reverts: JSON.stringify(shortReverts(history.snapshots)),
             total: String(history.snapshots.length), loadId, firstEntry: first?.html.replace('<tbody></tbody>', () => `<tbody>${first.rows}</tbody>`) ?? '', recorded: String(recorded),
             csp: `default-src 'none'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none';`,
             styles: `<style nonce="${nonce}">${historyCss}</style>`,

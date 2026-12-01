@@ -12,9 +12,8 @@ export function bindWriterTools(vscode, onFileChange, onFold, onHome) {
         if (!open && library.contains(document.activeElement)) toggle.focus();
         expanded = open;
         if (!open) onFold();
-        library.inert = !open;
+        library.hidden = !open;
         toggle.setAttribute('aria-expanded', String(open));
-        main.classList.toggle('library-open', open);
     }
     const expandForHeight = () => expand(!contextual || (libraryChoices.get(roomy.matches) ?? roomy.matches));
     roomy.addEventListener('change', expandForHeight);

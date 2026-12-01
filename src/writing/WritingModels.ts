@@ -1,4 +1,4 @@
-export const WRITING_MODELS = ['standard', 'standard-high', 'opus5.5', 'astra'] as const;
+export const WRITING_MODELS = ['standard', 'standard-high', 'opus5.5', 'astra', 'astra6.2'] as const;
 export type WritingModel = typeof WRITING_MODELS[number];
 export const DEFAULT_WRITING_MODEL: WritingModel = 'standard-high';
 export function isWritingModel(value: unknown): value is WritingModel {

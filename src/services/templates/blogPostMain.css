@@ -103,7 +103,7 @@ select { min-width: 0; color: var(--vscode-dropdown-foreground, #24342c); backgr
 #writing-model:hover, #writing-model[aria-expanded=true] { background: var(--hover); filter: none; }
 #writing-model-value { overflow: hidden; text-overflow: ellipsis; }
 #writing-model svg { flex: 0 0 auto; color: var(--muted); }
-.model-options { position: absolute; z-index: 25; top: calc(100% + 5px); right: 0; width: 220px; max-width: calc(100vw - 76px); padding: 4px; border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 6px; background: var(--vscode-menu-background, var(--paper)); color: var(--vscode-menu-foreground, var(--ink)); box-shadow: 0 4px 14px var(--vscode-widget-shadow, #0002); }
+.model-options { position: absolute; z-index: 25; top: calc(100% + 5px); right: 0; width: 260px; max-width: calc(100vw - 76px); padding: 4px; border: 1px solid var(--vscode-menu-border, var(--line)); border-radius: 6px; background: var(--vscode-menu-background, var(--paper)); color: var(--vscode-menu-foreground, var(--ink)); box-shadow: 0 4px 14px var(--vscode-widget-shadow, #0002); }
 .model-options [role=option] { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 7px 10px; background: transparent; color: inherit; text-align: left; }
 .model-options [role=option]::after { content: ''; flex: 0 0 auto; width: 9px; height: 5px; border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); visibility: hidden; }
 .model-options [aria-selected=true]::after { visibility: visible; }

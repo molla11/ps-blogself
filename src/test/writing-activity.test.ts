@@ -135,6 +135,30 @@ test('legacy content, edits, restored versions and repeated generated content do
     assert.deepEqual(writingActivityContent(value).newArticles, pending);
 });
 
+test('deleting a local article clears its versions and queued edits while keeping the memo and history', () => setup(async (store, activity) => {
+    const value = await store.open(draft());
+    const origin = { kind: 'server' as const, base: 'https://writer.example/api', owner: 'writer', jobId: 'original' };
+    const edit = { id: 'edit-1', editedAt: 123, title: value.title, markdown: value.markdown, origin };
+    Object.assign(value, { document: documentFromMarkdown(value.markdown), articleOrigin: origin, newArticleKeys: [articleVersionKey(value)] });
+    generate(value, '후보 글', '아직 적용하지 않은 본문', value.revision - 1);
+    await store.save(value, edit);
+    const cleared = await store.deleteArticle(value);
+    const saved = (await store.read(value.filePath))!;
+    assert.deepEqual(saved, cleared);
+    assert.equal(saved.title, ''); assert.equal(saved.markdown, '');
+    assert.deepEqual(saved.articleVersions, []);
+    assert.equal(saved.document, undefined); assert.equal(saved.articleOrigin, undefined);
+    assert.equal(saved.candidate, undefined); assert.equal(saved.newArticleKeys, undefined);
+    assert.notEqual(saved.publicationId, value.publicationId);
+    assert.deepEqual(saved.history, value.history); assert.deepEqual(saved.plan, value.plan);
+    assert.deepEqual(await store.pendingEdits(value.filePath), []);
+    assert.deepEqual(await activity.summary(value.filePath), { notes: 1, articles: 0, unreadArticles: false });
+    await assert.rejects(store.deleteArticle(value), /다른 창/);
+    generate(cleared, '다시 쓴 글', '새 본문');
+    await store.save(cleared);
+    assert.equal((await store.read(value.filePath))!.articleVersions.length, 0);
+}));
+
 test('a pending edit survives reopening and only syncs to the account and job that created the article', () => setup(async (store) => {
     const value = await store.open(draft());
     const origin = { kind: 'server' as const, base: 'https://writer.example/api', owner: 'writer', jobId: 'original' };

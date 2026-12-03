@@ -1,8 +1,8 @@
 import { test, expect, Page } from '@playwright/test';
 import { openWebview } from './webview';
 
-const terraMedium = 'GPT-6.1 Terra (medium) · 무료 우선';
-const terraHigh = 'GPT-6.1 Terra (high) · 무료 우선';
+const terraMedium = 'GPT-6.1 Terra (medium)';
+const terraHigh = 'GPT-6.1 Terra (high)';
 const base = { type: 'model', filePath: '/work/model.c', fileName: 'model.c', editable: true, editToken: 'window-a',
     instructions: '', title: '', markdown: '', count: 1, times: [1], versions: [],
     pending: false, running: false, progress: 100, status: '', error: '', candidate: false,

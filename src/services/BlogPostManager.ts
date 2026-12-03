@@ -689,6 +689,7 @@ export class BlogPostManager {
             writingMode: draft.writingMode ?? 'evolution',
             writingStyle: draft.writingStyle ?? 'plain',
             customStyle: draft.customStyle ?? '',
+            publicationId: draft.publicationId,
             title: draft.title,
             markdown: draft.markdown,
             document: draft.document,
@@ -1004,6 +1005,10 @@ export class BlogPostManager {
             }
             case 'save':
                 await this.edit(view, message.fields);
+                break;
+            case 'deleteArticle':
+                if (view.task || view.draft.pending || !message.publicationId || message.publicationId !== view.draft.publicationId) return false;
+                view.draft = await this.store.deleteArticle(view.draft);
                 break;
             case 'prepare':
                 await this.edit(view, message.fields);

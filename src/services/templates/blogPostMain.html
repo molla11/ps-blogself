@@ -11,9 +11,17 @@
         <p id="contest-writing-notice" role="status">대회 모드에서 글쓰기 화면 진입을 차단했습니다.</p>
         <p id="contest-backend-notice" class="muted" role="status" hidden>대회 모드에서 온라인 요청을 차단했습니다.</p>
         <div class="writing-header" id="writing-header">
-            <div id="view-tabs" role="tablist" aria-label="글 작성 화면">
-                <button id="plan-tab" type="button" role="tab" aria-selected="true" aria-controls="plan-view">풀이 메모</button>
-                <button id="article-tab" type="button" role="tab" aria-selected="false" aria-controls="article-view" tabindex="-1">본문 편집</button>
+            <div class="writing-tab-row">
+                <div id="view-tabs" role="tablist" aria-label="글 작성 화면">
+                    <button id="plan-tab" type="button" role="tab" aria-selected="true" aria-controls="plan-view">풀이 메모</button>
+                    <button id="article-tab" type="button" role="tab" aria-selected="false" aria-controls="article-view" tabindex="-1">본문 편집</button>
+                </div>
+                <button type="button" class="quiet" id="delete-article-btn" aria-label="글 삭제" aria-describedby="delete-article-tip" hidden>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 4h12M6 4V2h4v2M3.5 4l.7 9a1 1 0 0 0 1 1h5.6a1 1 0 0 0 1-1l.7-9M6.5 6.5v5M9.5 6.5v5"/>
+                    </svg>
+                    <span id="delete-article-tip" role="tooltip">더블 클릭해서 글 삭제</span>
+                </button>
             </div>
             <header class="topbar" id="writer-file-tools">
                 <div class="document-location">
@@ -33,12 +41,12 @@
                         <span id="writing-model-label">모델</span>
                         <div class="model-select" id="model-select">
                             <button id="writing-model" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="writing-model-options" aria-labelledby="writing-model-label writing-model-value" disabled>
-                                <span id="writing-model-value">GPT-6.1 Terra (high) · 무료 우선</span>
+                                <span id="writing-model-value">GPT-6.1 Terra (high)</span>
                                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                             </button>
                             <div id="writing-model-options" class="model-options" role="listbox" aria-labelledby="writing-model-label" hidden>
-                                <button type="button" role="option" value="standard" aria-selected="false" tabindex="-1">GPT-6.1 Terra (medium) · 무료 우선</button>
-                                <button type="button" role="option" value="standard-high" aria-selected="true" tabindex="-1">GPT-6.1 Terra (high) · 무료 우선</button>
+                                <button type="button" role="option" value="standard" aria-selected="false" tabindex="-1">GPT-6.1 Terra (medium)</button>
+                                <button type="button" role="option" value="standard-high" aria-selected="true" tabindex="-1">GPT-6.1 Terra (high)</button>
                                 <button type="button" role="option" value="opus5.5" data-paid="true" aria-selected="false" tabindex="-1">Claude Opus 5.5 (유료)</button>
                                 <button type="button" role="option" value="astra" data-paid="true" aria-selected="false" tabindex="-1">GPT-6 Astra (유료)</button>
                                 <button type="button" role="option" value="astra6.2" data-paid="true" aria-selected="false" tabindex="-1">GPT-6.2 Astra (유료)</button>

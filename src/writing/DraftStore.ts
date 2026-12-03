@@ -137,7 +137,24 @@ export class DraftStore {
             return draft;
         });
     }
-    save(draft: WritingDraft, edit?: PendingArticleEdit): Promise<void> {
+    async deleteArticle(draft: WritingDraft): Promise<WritingDraft> {
+        if (draft.pending) throw new Error('진행 중인 작업을 마친 뒤 글을 삭제해 주세요.');
+        const cleared = { ...draft, publicationId: randomUUID(), title: '', markdown: '', articleVersions: [],
+            revision: draft.revision + 1, updatedAt: Date.now() };
+        delete cleared.document;
+        delete cleared.articleOrigin;
+        delete cleared.articleNotices;
+        delete cleared.lastArticleEditAt;
+        delete cleared.syncEditId;
+        delete cleared.newArticleKeys;
+        if (cleared.candidate && !cleared.candidate.plan) delete cleared.candidate;
+        await this.persist(cleared, 'deleteArticle');
+        return cleared;
+    }
+    save(draft: WritingDraft, edit?: PendingArticleEdit) {
+        return this.persist(draft, edit);
+    }
+    private persist(draft: WritingDraft, edit?: PendingArticleEdit | 'deleteArticle'): Promise<void> {
         const snapshot: StoredDraft = structuredClone(draft);
         const write = (this.writes.get(draft.filePath) || Promise.resolve()).catch(() => {}).then(async () => {
             const owner = await this.session.owner();
@@ -145,8 +162,8 @@ export class DraftStore {
                 const current = await this.readStored(draft.filePath);
                 if ((current?.storageVersion || 0) !== (draft.storageVersion || 0)
                     || (current?.editor && (!this.owns(current) || current.editor.token !== draft.editor?.token))) throw new DraftConflict();
-                const pending = current?.pendingArticleEdits ?? [];
-                if (edit) pending.push(edit);
+                const pending = edit === 'deleteArticle' ? [] : current?.pendingArticleEdits ?? [];
+                if (edit && edit !== 'deleteArticle') pending.push(edit);
                 if (pending.length) snapshot.pendingArticleEdits = pending;
                 else delete snapshot.pendingArticleEdits;
                 snapshot.editor = current?.editor || { owner, token: randomUUID() };

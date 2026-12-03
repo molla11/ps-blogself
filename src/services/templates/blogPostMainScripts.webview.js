@@ -35,6 +35,8 @@ const recovered = vscode.getState();
 let localRecovery = recovered?.localRecovery;
 let recoveryApplied = false, planHistory = recovered?.planHistory;
 const imageRequests = new Map();
+const deleteArticleButton = el('delete-article-btn');
+let deleteRequest;
 const modelOptions = [...el('writing-model-options').querySelectorAll('[role=option]')];
 // Keep the UI within validatePlan's saved-step limit.
 const MAX_MEMOS = 12;
@@ -489,6 +491,8 @@ function render() {
     const hasArticle = !!(streaming || form.markdown || form.title || form.document || model.versions.length);
     el('article-empty').hidden = hasArticle;
     el('article-toolbar').hidden = el('document-layout').hidden = !hasArticle;
+    deleteArticleButton.hidden = !hasArticle || streaming;
+    deleteArticleButton.disabled = !editable || model.pending || model.running || !!deleteRequest;
     const previewKey = model.showAdvancedWritingViews ? JSON.stringify([form.markdown, form.document]) : '';
     if (streaming && !wasStreaming) {
         selectedVersion = readyVersion = '';
@@ -518,6 +522,19 @@ function render() {
 }
 window.addEventListener('message', (event) => {
     const message = event.data;
+    if (deleteRequest && message.id === deleteRequest && ['ack', 'obsoleteAction', 'saveError'].includes(message.type)) {
+        deleteRequest = undefined;
+        el('article-view').inert = false;
+        if (message.type === 'ack') {
+            for (const key of ['title', 'markdown', 'document']) {
+                dirty.delete(key);
+                if (localRecovery) delete localRecovery[key];
+            }
+            if (localRecovery && !Object.keys(localRecovery).length) localRecovery = undefined;
+            stash();
+            el('article-tab').focus();
+        }
+    }
     if (message.type === 'memoStream') {
         if (model?.pendingKind === 'prepare_blog' && model.pendingId === message.requestId) {
             model.streamMemo = message.text;
@@ -754,6 +771,17 @@ el('summary').addEventListener('input', (event) => {
     changed('plan');
 });
 el('prepare-empty-btn').addEventListener('click', () => action('prepare'));
+function deleteArticle() {
+    if (deleteArticleButton.disabled || deleteRequest) return;
+    flushPendingEdits();
+    deleteRequest = send('deleteArticle', { publicationId: model.publicationId });
+    deleteArticleButton.disabled = true;
+    el('article-view').inert = true;
+}
+deleteArticleButton.addEventListener('dblclick', deleteArticle);
+deleteArticleButton.addEventListener('click', event => {
+    if (event.detail === 0) deleteArticle(); // Native keyboard and assistive-technology activation.
+});
 el('restore-memo-btn').addEventListener('click', () => {
     clearTimeout(editTimer);
     send('restoreMemo', { versionId: el('memo-version').value }, true);

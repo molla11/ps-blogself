@@ -92,6 +92,37 @@ test('the compact sidebar selects a file and starts writing without another navi
     await page.screenshot({ path: 'test-results/sidebar.png' });
 });
 
+test('the trash icon on the article page explains and deletes on double-click', async ({ page }) => {
+    await open(page);
+    const article = { title: '테스트 글', markdown: '본문', publicationId: 'current' };
+    await model(page, article);
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'writerSidebar', linked: true, available: true } })));
+    const remove = page.getByRole('button', { name: '글 삭제', exact: true });
+    await page.getByRole('tab', { name: '풀이 메모' }).click();
+    await expect(remove).toBeHidden();
+    await page.getByRole('tab', { name: '본문 편집' }).click();
+    await expect(remove.locator('svg')).toBeVisible();
+    const tip = remove.getByRole('tooltip');
+    await expect(tip).toBeHidden();
+    await remove.hover();
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText('더블 클릭해서 글 삭제');
+    await remove.click();
+    expect((await messages(page)).filter((m: any) => m.type === 'deleteArticle')).toHaveLength(0);
+    await model(page, { ...article, editable: false });
+    await expect(remove).toBeDisabled();
+    await model(page, article);
+    await remove.dblclick();
+    const deletions = (await messages(page)).filter((m: any) => m.type === 'deleteArticle');
+    expect(deletions).toHaveLength(1);
+    const request = deletions[0];
+    expect(request).toMatchObject({ type: 'deleteArticle', editToken: base.editToken, publicationId: article.publicationId });
+    await page.evaluate(id => window.dispatchEvent(new MessageEvent('message', { data: { type: 'ack', id } })), request.id);
+    await model(page, { publicationId: 'next' });
+    await expect(remove).toBeHidden();
+    await expect(page.locator('#article-empty')).toBeVisible();
+});
+
 test('document tabs stay visible and the empty article generates only on request', async ({ page }) => {
     await open(page);
     const memo = page.getByRole('tab', { name: '풀이 메모' });
